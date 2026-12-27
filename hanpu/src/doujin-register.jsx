@@ -70,8 +70,13 @@ function fixLostSets(events) {
       registerOrder: lostOrder ? order.map(o => ({ ...o, id: o.kind === "bundle" ? to(bundles, setOf, o.id) : to(items, itemOf, o.id) })) : e.registerOrder };
   });
 }
-// 文字のファイルを端末に保存する（バックアップ・イベントのファイル・カレンダーのファイル）
+// PC 版（hanpu/pc。Tauri の窓で開く）のとき、窓の側への頼みごとをする物。ブラウザで開いているときは null
+const DESK = (typeof window !== "undefined" && window.__DR_DESK && window.__TAURI__) || null;
+const deskCall = (cmd, args, opts) => DESK.core.invoke(cmd, args, opts);
+const openUrl = url => { if (DESK) deskCall("open_url", { url }).catch(() => {}); else window.open(url, "_blank", "noopener"); };
+// 文字のファイルを端末に保存する（バックアップ・イベントのファイル・カレンダーのファイル・CSV）。PC 版では保存する場所を選ぶ
 function saveTextFile(name, text, type) {
+  if (DESK) { deskCall("save_file", new TextEncoder().encode(text), { headers:{ name:encodeURIComponent(name) } }).catch(() => alert("保存できませんでした")); return; }
   const url = URL.createObjectURL(new Blob([text], { type }));
   const a = document.createElement("a");
   a.href = url; a.download = name;
@@ -95,8 +100,9 @@ const ymdToday = () => { const d = new Date(); return `${d.getFullYear()}${Strin
 
 // ── 自動保存 ──
 // ホーム画面に追加して使う版（ページに window.__DR_PWA = true がある）だけ、データを端末の中（IndexedDB）に保存し、
-// 次に開いたときに戻す。Claude の中で開く版は今までどおり保存しない（試すたびに前のデータが残らないように）
-const AUTO_SAVE = typeof window !== "undefined" && !!window.__DR_PWA && typeof indexedDB !== "undefined";
+// 次に開いたときに戻す。Claude の中で開く版は今までどおり保存しない（試すたびに前のデータが残らないように）。
+// PC 版は IndexedDB ではなくファイルに保存する（窓の側がする）
+const AUTO_SAVE = typeof window !== "undefined" && !!window.__DR_PWA && (!!DESK || typeof indexedDB !== "undefined");
 const SAVE_DB = "doujin-register", SAVE_STORE = "kv", SAVE_KEY = "state";
 let saveDb = null;
 function saveOpen() {
@@ -113,13 +119,16 @@ function saveOpen() {
   return saveDb;
 }
 function saveRead() {
+  if (DESK) return deskCall("data_read").then(b => { const t = new TextDecoder().decode(b); return t ? readFolded(JSON.parse(t)) : null; });
   return saveOpen().then(db => new Promise((res, rej) => {
     const q = db.transaction(SAVE_STORE, "readonly").objectStore(SAVE_STORE).get(SAVE_KEY);
     q.onsuccess = () => res(q.result || null);
     q.onerror = () => rej(q.error);
   }));
 }
+let deskSaving = Promise.resolve();
 function saveWrite(data) {
+  if (DESK) return deskSaving = deskSaving.catch(() => {}).then(() => deskCall("data_write", new TextEncoder().encode(JSON.stringify(foldImages(data)))));   // 同じ画像が取引ごとに入っているので、1 回だけ書く
   return saveOpen().then(db => new Promise((res, rej) => {
     const tx = db.transaction(SAVE_STORE, "readwrite");
     tx.objectStore(SAVE_STORE).put(data, SAVE_KEY);
@@ -1783,6 +1792,7 @@ function TweetModal({ item, onClose }) {
     });
   };
   const openApp = () => {
+    if (DESK) { openUrl(`https://x.com/intent/post?text=${encoded}`); return; }
     const appUrl = `x-twitter://post?message=${encoded}`;
     const webUrl = `https://x.com/intent/post?text=${encoded}`;
     let left = true;
@@ -4490,6 +4500,7 @@ function SalesTab({ history, onDeleteTx, isWide, salesTab, setSalesTab, events }
     });
 
     const bom = "\uFEFF";
+    if (DESK) { saveTextFile(`売上_${ds}.csv`, bom + lines.join("\n")); return; }
     const blob = new Blob([bom + lines.join("\n")], { type:"text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a"); a.href = url; a.download = `売上_${ds}.csv`;
@@ -5740,7 +5751,7 @@ function EventForm({ event, allEvents, onSave, onEdit, onBack, isEditing, onExpo
           const btn = { flex:"1 1 0", minWidth:0, height:44, borderRadius:12, cursor:"pointer", padding:"0 8px", boxSizing:"border-box",
             border:`1px solid ${C.accent}55`, background:C.accentDim, color:C.accent, whiteSpace:"nowrap",
             fontSize:fz(13), fontWeight:800, display:"flex", alignItems:"center", justifyContent:"center", gap:6 };
-          const openG = e => window.open(googleCalUrl(e), "_blank", "noopener");
+          const openG = e => openUrl(googleCalUrl(e));
           const md = v => { const [y, m, d] = v.split("-"); return `${y}/${Number(m)}/${Number(d)}`; };
           return (
             <div style={{ marginBottom:14 }}>
@@ -6498,7 +6509,8 @@ function EventsTab({ events, setEvents, activeEventId, setActiveEventId, isWide,
       const names = p.map(e => e.name);
       // 中の番号も付け直すので、セットの中身と並び順も新しい番号に合わせる
       const id = uid(), itemId = new Map(ev.items.map(it => [it.id, uid()])), bundleId = new Map(ev.bundles.map(b => [b.id, uid()]));
-      const copy = { ...ev, id, name:uniqueCopyName(ev.name, names),
+      const { gid, sync, ...src } = ev;   // 写しは別の物（受け渡しの目印を引き継がない）
+      const copy = { ...src, id, name:uniqueCopyName(ev.name, names),
         items: ev.items.map(it=>({...it,id:itemId.get(it.id)})),
         bundles: mapSets(ev.bundles, x => itemId.get(x) ?? x).map(b=>({...b,id:bundleId.get(b.id)})),
         registerOrder: (ev.registerOrder || []).map(o => ({ ...o, id:(o.kind === "bundle" ? bundleId : itemId).get(o.id) ?? o.id })) };
@@ -6645,6 +6657,869 @@ function EventsTab({ events, setEvents, activeEventId, setActiveEventId, isWide,
   );
 }
 
+// ── 端末どうしの受け渡し（PC と iPhone・iPad） ─────────────────────────
+// 番号（id）は端末ごとに振っているので、ほかの端末の物と同じかどうかは目印（gid）で見分ける。
+// 目印は、渡すとき（ファイルに書き出すときも）に、まだ無い物にだけ付ける（取引には、売れたときに付ける）。
+//
+// 渡すときは、イベントを「番号の代わりに目印で指し合う形」にする（packEvent）。受けた側は、自分のイベントも同じ形にして
+// 合わせ（mergePacks）、自分の番号に戻す（unpackEvent）。
+// - 売上は両方を足し合わせる。どちらかで消した取引は、消えたまま
+// - 商品・日付・挨拶リストなどは、前に受け渡してから変えた方を使う。両方で変えていたら、どちらにするかを聞く
+//   （同じ物の内容だけの話。片方にしか無い物は残す）
+// - 在庫は「はじめの数（今の在庫＋その端末で出た数）」から、合わせた売上の分を引き直す
+// - サークル帳はイベントをまたいで使うので、サークルごとに同じ決め方で合わせる（両方で変えていたら、渡す方）
+//
+// イベントには受け渡しの記録（sync）が付く:
+//   hash・rev・past … 前に受け渡したときの中身の指紋と版、それより前の版の指紋
+//   known・gone     … そのときにあった物・もう消した物の目印
+//   ids             … 単品・セットの番号と目印の組（消したあとも、売上がどの商品のものか分かるように）
+const newGid = () => btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(9)))).replace(/\+/g, "-").replace(/\//g, "_");
+const eventSales = (st, evId) => st.history.filter(h => (h.eventId ?? FIRST_EVENT_ID) === evId);
+
+// 中身の指紋（同じ中身かを比べるだけの物）。項目の順番と、番号などの端末ごとの物には左右されない
+function hashText(s) {
+  let a = 0xdeadbeef, b = 0x41c6ce57;
+  for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); a = Math.imul(a ^ c, 2654435761); b = Math.imul(b ^ c, 1597334677); }
+  a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909);
+  b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909);
+  return (4294967296 * (2097151 & b) + (a >>> 0)).toString(36);
+}
+const imgHash = new Map();   // 画像は長いので、一度計算した指紋を覚えておく
+function canon(v) {
+  if (typeof v === "string") {
+    if (v.length < 200) return JSON.stringify(v);
+    let h = imgHash.get(v); if (!h) { h = "#" + hashText(v); if (imgHash.size > 600) imgHash.clear(); imgHash.set(v, h); }
+    return h;
+  }
+  if (Array.isArray(v)) return "[" + v.map(canon).join() + "]";
+  if (v && typeof v === "object") return "{" + Object.keys(v).filter(k => k !== "lid" && v[k] !== undefined).sort().map(k => k + ":" + canon(v[k])).join() + "}";
+  return String(v);
+}
+
+// ── どちらの内容が新しいか ──
+// 今の中身の指紋（hash）と記録（sync）から、今の版を出す。記録のあとで変えていれば、1つ進んだ版になる
+function verOf(sync, hash) {
+  if (!sync || !sync.hash) return { hash, rev:1, past:[] };
+  if (sync.hash === hash) return { hash, rev:sync.rev, past:sync.past || [] };
+  return { hash, rev:sync.rev + 1, past:[...(sync.past || []).filter(x => x !== hash), sync.hash] };
+}
+// 片方がもう片方のあとの版なら、新しい方。別々に変えていて決められないときは null
+function sideOf(mine, theirs) {
+  if (mine.hash === theirs.hash) return "mine";
+  const t = theirs.past.includes(mine.hash), m = mine.past.includes(theirs.hash);
+  if (t && m) return theirs.rev === mine.rev ? null : theirs.rev > mine.rev ? "theirs" : "mine";
+  return t ? "theirs" : m ? "mine" : null;
+}
+// 合わせ終わった中身（hash）に付ける記録。from: 元になった物の版
+function stampOf(hash, from) {
+  const top = Math.max(...from.map(v => v.rev));
+  return { hash, rev: from.some(v => v.hash === hash && v.rev === top) ? top : top + 1,
+    past: [...new Set(from.flatMap(v => [...v.past, v.hash]))].filter(x => x !== hash).slice(-60) };
+}
+
+// ── 目印 ──
+// 目印の無い物に付ける。前の版で作った物は、番号と中身から決まる目印にする（同じバックアップを入れた 2 台で、同じ物に同じ目印が付くように）。
+// 複製で同じ目印が付いた物は、あとから作った方（番号の大きい方）に付け直す
+const saleKey = h => [h.date, h.time, h.total, ...(h.cart || []).map(c => `${c.name}×${c.qty}`)].join("\n");
+const oldGid = {
+  event: e => `${e.name}\n${e.date || ""}`, item: x => x.name, set: x => x.name, genre: x => x.name, greet: x => x.name, circle: x => `${x.name}\n${x.author || ""}`, sale: saleKey,
+};
+function giveGids(list, kind) {
+  const num = x => typeof x.id === "number" ? x.id : Number(String(x.id).replace(/\D/g, "")) || 0;
+  const first = {};
+  list.forEach(x => { if (x.gid && (first[x.gid] === undefined || num(x) < first[x.gid])) first[x.gid] = num(x); });
+  const used = new Set(); let changed = false;
+  const out = list.map(x => {
+    if (x.gid && first[x.gid] === num(x) && !used.has(x.gid)) { used.add(x.gid); return x; }
+    changed = true; const { gid, sync, ...r } = x;
+    let g = gid ? newGid() : "~" + hashText(`${kind}\n${x.id}\n${oldGid[kind](x)}`); if (used.has(g) || first[g] !== undefined) g = newGid();
+    used.add(g); return { ...r, gid:g };
+  });
+  return changed ? out : list;
+}
+// 要る物（need）にだけ目印を付ける（もう付いている物は、重なりだけ直す）
+function gidsFor(list, kind, need) {
+  const made = giveGids(list, kind), out = list.map((x, i) => x.gid || need(x) ? made[i] : x);
+  return out.every((x, i) => x === list[i]) ? list : out;
+}
+// evIds: 中の物（商品・売上など）まで目印を付けるイベント。all: サークル帳の全部にも付ける。変わらなければ同じ st を返す
+function withGids(st, evIds = [], all = false) {
+  const want = new Set(evIds);
+  let events = gidsFor(st.events, "event", e => want.has(e.id)), history = st.history, greetings = st.greetings;
+  const evs = events.map(e => {
+    if (!want.has(e.id)) return e;
+    const gs = genreList(e.genres), items = giveGids(e.items || [], "item"), bundles = giveGids(e.bundles || [], "set"), genres = gidsFor(gs, "genre", g => g.id !== GENRE_NONE);
+    return items === e.items && bundles === e.bundles && genres === gs ? e : { ...e, items, bundles, genres };
+  });
+  if (evs.some((e, i) => e !== events[i])) events = evs;
+  want.forEach(id => {
+    const h = eventSales({ history }, id), h2 = giveGids(h, "sale");
+    if (h2 !== h) { const m = new Map(h.map((x, i) => [x, h2[i]])); history = history.map(x => m.get(x) || x); }
+    const g = greetings.filter(x => x.eventId === id), g2 = giveGids(g, "greet");
+    if (g2 !== g) { const m = new Map(g.map((x, i) => [x, g2[i]])); greetings = greetings.map(x => m.get(x) || x); }
+  });
+  const cids = new Set(greetings.filter(g => want.has(g.eventId)).map(g => g.circleId)), circles = gidsFor(st.circles, "circle", c => all || cids.has(c.id));
+  return events === st.events && history === st.history && greetings === st.greetings && circles === st.circles ? st : { ...st, events, history, greetings, circles };
+}
+
+// ── サークル帳 ──
+// サークルは、別々に登録していても名前と作家名が同じなら同じ物とみなす（ファイルから読み込むときと同じ）
+const circleKey = c => `${c.name || ""}\n${c.author || ""}`;
+const packCircle = ({ id, gid, sync, ...c }) => ({ gid, c, v:verOf(sync, hashText(canon(c))) });
+const packCircles = st => st.circles.map(packCircle);
+// a に無い（空の）項目だけ b から入れる
+const isEmpty = v => v == null || v === "" || (Array.isArray(v) && !v.length);
+function fillIn(a, b) {
+  const o = { ...a };
+  for (const k in b) if (isEmpty(o[k]) && !isEmpty(b[k])) o[k] = b[k];
+  return o;
+}
+// 相手のサークルを、自分のサークル帳に合わせる。at: 相手の目印から自分の番号へ
+function putCircles(mine, list) {
+  const circles = [...mine], at = new Map(); let added = 0, changed = 0;
+  list.forEach(({ gid, c, v }) => {
+    let i = circles.findIndex(x => x.gid === gid);
+    if (i < 0) i = circles.findIndex(x => circleKey(x) === circleKey(c));
+    if (i < 0) { i = circles.length; circles.push({ ...c, id:uid(), gid, sync:stampOf(v.hash, [v]) }); added++; }
+    else {
+      const old = circles[i], m = packCircle(old), use = sideOf(m.v, v);
+      const next = use === "mine" ? m.c : use === "theirs" ? c : fillIn(c, m.c), hash = hashText(canon(next));
+      // 別々に登録したサークルは目印が違う。どの端末でも同じ方（小さい方）にそろえる
+      circles[i] = { ...next, id:old.id, gid: old.gid && old.gid < gid ? old.gid : gid, sync:stampOf(hash, [m.v, v]) };
+      if (hash !== m.v.hash) changed++;
+    }
+    at.set(gid, circles[i].id);
+  });
+  return { circles, at, added, changed };
+}
+const receiveCircles = (st, list) => { bumpUid(st); const { circles, added, changed } = putCircles(st.circles, list); return { st:{ ...st, circles }, added, changed }; };
+
+// ── イベント ──
+// 出た数（単品は、セットの中身として出た分も入れる）。key: "item-目印" / "bundle-目印"
+function usedBy(sales) {
+  const m = {}, add = (k, n) => { m[k] = (m[k] || 0) + n; };
+  sales.forEach(h => (h.cart || []).forEach(ci => {
+    add(`${ci.kind}-${ci.gid}`, ci.qty);
+    if (ci.kind === "bundle") (ci.components || []).forEach(c => add(`item-${c.gid}`, c.qty * ci.qty));
+  }));
+  return m;
+}
+const packGids = p => [...p.items, ...p.bundles, ...p.genres, ...p.greetings, ...p.sales].map(x => x.gid).filter(Boolean);
+const idKey = (kind, id) => (kind === "bundle" ? "b" : "i") + id;
+function idsOf(ev) {
+  const o = { ...((ev.sync && ev.sync.ids) || {}) };
+  (ev.items || []).forEach(x => { if (x.gid) o[idKey("item", x.id)] = x.gid; });
+  (ev.bundles || []).forEach(x => { if (x.gid) o[idKey("bundle", x.id)] = x.gid; });
+  return o;
+}
+// 売上のほかの中身の指紋。在庫は「はじめの数」で比べる（売れて減った分は、変えたことにしない）。サークルの中身は別に合わせる
+const packHash = p => hashText(canon([p.event, p.items, p.bundles, p.genres, p.order, p.greetings.map(({ circle, ...g }) => g)]));
+
+// dev: この端末の目印（受け渡す前に消した商品の取引など、指す先の目印が無いときに使う）
+// fresh: まだどの端末とも受け渡したことがない。others: この端末にある、ほかのイベント
+function packEvent(st, ev, dev) {
+  const { id:lid, gid, sync, items = [], bundles = [], genres:rawGenres, registerOrder, ...meta } = ev;
+  const genres = genreList(rawGenres), ids = idsOf(ev);
+  const gG = new Map(genres.map(g => [g.id, g.gid])), cG = new Map(st.circles.map(c => [c.id, c.gid]));
+  const ref = (kind, id) => ids[idKey(kind, id)] || `?${dev}:${idKey(kind, id)}`;
+  const comps = l => (l || []).map(({ itemId, ...c }) => ({ ...c, gid:ref("item", itemId) }));
+  const rec = ({ id, ...x }, more) => ({ ...x, ...more, lid:id });
+  const sales = eventSales(st, lid).map(({ eventId, ...h }) => rec(h, { cart:(h.cart || []).map(({ id, components, ...ci }) =>
+    ({ ...ci, gid:ref(ci.kind, id), ...(components ? { components:comps(components) } : null) })) }));
+  const used = usedBy(sales);
+  const init = (kind, x) => x.stock == null ? null : x.stock + (used[`${kind}-${x.gid}`] || 0);
+  const genreId = x => (x.genreId != null && gG.get(x.genreId)) || null;
+  const greets = st.greetings.filter(g => g.eventId === lid), cids = new Set(greets.map(g => g.circleId).filter(x => x != null));
+  const here = new Set([...items, ...bundles].map(x => x.gid));
+  const p = {
+    gid, lid, fresh:!sync, others:st.events.filter(e => e.id !== lid && e.gid).map(e => e.gid), event:meta,
+    items: items.map(x => rec(x, { genreId:genreId(x), stock:init("item", x) })),
+    bundles: bundles.map(x => rec(x, { genreId:genreId(x), stock:init("bundle", x), components:comps(x.components) })),
+    genres: genres.map(g => g.id === GENRE_NONE ? { none:true } : rec(g)),
+    order: (registerOrder || []).map(o => ({ kind:o.kind, gid:ref(o.kind, o.id) })).filter(o => here.has(o.gid)),
+    sales,
+    greetings: greets.map(({ eventId, circleId, ...g }) => rec(g, { circle:circleId == null ? null : cG.get(circleId) || null })),
+    circles: st.circles.filter(c => cids.has(c.id)).map(packCircle),
+  };
+  const now = new Set(packGids(p)), s = sync || {};
+  p.gone = [...new Set([...(s.gone || []), ...(s.known || [])])].filter(g => !now.has(g));
+  p.v = verOf(sync, packHash(p));
+  return p;
+}
+
+// 別々に作った（同じファイルから読み込んだ）同じ名前のイベントを、同じ物として扱うための、目印の読み替え表。a の物の目印 → b の同じ物の目印
+function sameThings(a, b) {
+  const as = new Map([[a.gid, b.gid]]);
+  const pair = (la, lb, key, rest) => {
+    const free = new Set(lb), set = (x, y) => { if (x.gid !== y.gid) as.set(x.gid, y.gid); free.delete(y); };
+    let left = la.filter(x => { const y = lb.find(y => y.gid === x.gid); if (y) free.delete(y); return !y; });
+    left = left.filter(x => { const y = [...free].find(y => y.lid === x.lid && key(y) === key(x)); if (y) set(x, y); return !y; });   // 番号も同じ（バックアップから戻した物など）
+    rest(left, [...free], key, set);
+  };
+  const byName = (l, m, key, set) => { const n = (l, k) => l.filter(x => key(x) === k).length; l.forEach(x => { const k = key(x), t = m.filter(y => key(y) === k); if (t.length === 1 && n(l, k) === 1) set(x, t[0]); }); };
+  // 取引は、片方の取引がもう片方に全部ある（同じファイルから読み込んだ）ときだけ同じ物とみなす。別々に売った物を 1 つにまとめないように
+  const allIn = (l, m, key, set) => {
+    const [few, many] = l.length <= m.length ? [l, m] : [m, l], left = [...many], pairs = [];
+    for (const x of few) { const i = left.findIndex(y => key(y) === key(x)); if (i < 0) return; pairs.push([x, left.splice(i, 1)[0]]); }
+    pairs.forEach(([x, y]) => few === l ? set(x, y) : set(y, x));
+  };
+  const name = x => x.name || "", real = l => l.filter(g => !g.none), old = l => l.filter(h => h.gid[0] === "~");   // 売れたときに目印を付けた取引は、目印が違えば別の取引
+  pair(a.items, b.items, name, byName); pair(a.bundles, b.bundles, name, byName); pair(real(a.genres), real(b.genres), name, byName);
+  pair(a.greetings, b.greetings, name, byName); pair(old(a.sales), old(b.sales), saleKey, allIn);
+  return as;
+}
+// 読み替え表（as）で、渡す形のイベントの目印を付け替える
+function renamePack(p, as) {
+  const g = x => as.get(x) || x, one = x => x.gid ? { ...x, gid:g(x.gid) } : x, genre = x => x.genreId ? { ...x, genreId:g(x.genreId) } : x;
+  const comps = l => l.map(c => ({ ...c, gid:g(c.gid) })), set = x => x.components ? { ...x, components:comps(x.components) } : x;
+  const q = { ...p, gid:g(p.gid), items:p.items.map(x => genre(one(x))), bundles:p.bundles.map(x => set(genre(one(x)))), genres:p.genres.map(one), order:p.order.map(one),
+    greetings:p.greetings.map(one), sales:p.sales.map(h => ({ ...one(h), cart:h.cart.map(c => set(one(c))) })), gone:p.gone.map(g) };
+  return { ...q, v:{ ...p.v, hash:packHash(q) } };
+}
+// 読み替え表で、この端末のイベントの目印を付け替える
+function renameEvent(st, evId, as) {
+  const one = x => as.has(x.gid) ? { ...x, gid:as.get(x.gid) } : x, mine = new Set(eventSales(st, evId));
+  return { ...st, events:st.events.map(e => e.id !== evId ? e : { ...one(e), items:(e.items || []).map(one), bundles:(e.bundles || []).map(one), genres:genreList(e.genres).map(one) }),
+    history:st.history.map(h => mine.has(h) ? one(h) : h), greetings:st.greetings.map(g => g.eventId === evId ? one(g) : g) };
+}
+
+// 同じ取引でも、受け渡す前に商品を消した端末では、どの商品か分からない（目印が「?…」）。もう片方で分かれば、そちらに合わせる。
+// どちらも分かるのに食い違う（受け渡す前に片方で名前を変えた）ときは、どの端末でも同じ方（小さい方）にそろえる
+function sureSale(h, t) {
+  if (!t) return h;
+  const rank = g => (g[0] === "?" ? "1" : "0") + g, sure = (a, b) => b && rank(b.gid) < rank(a.gid) ? { ...a, gid:b.gid } : a;
+  return { ...h, cart:h.cart.map((c, i) => { const d = t.cart[i], x = sure(c, d); return x.components ? { ...x, components:x.components.map((k, j) => sure(k, d && d.components && d.components[j])) } : x; }) };
+}
+// 自分の物（mine）に相手の物（theirs）を合わせる。どちらの内容にするか決められないときは null（pick: "mine" / "theirs"）
+function mergePacks(mine, theirs, pick) {
+  const use = sideOf(mine.v, theirs.v) || pick;
+  if (!use) return null;
+  const A = use === "theirs" ? theirs : mine, B = A === mine ? theirs : mine;
+  const goneA = new Set(A.gone), gone = new Set([...mine.gone, ...theirs.gone]);
+  // A の内容を使い、B にしか無い物は後ろに足す（A が知っていて消した物は足さない。ただし need にある物は要る）
+  const extra = (a, b, need) => { const has = new Set(a.map(x => x.gid)); return b.filter(x => x.gid && !has.has(x.gid) && (!goneA.has(x.gid) || (need && need.has(x.gid)))); };
+  const bundles = [...A.bundles, ...extra(A.bundles, B.bundles)];
+  const inSets = new Set(bundles.flatMap(b => (b.components || []).map(c => c.gid)));   // 足したセットの中身は、消した単品でも残す
+  const items = [...A.items, ...extra(A.items, B.items, inSets)], genres = [...A.genres, ...extra(A.genres, B.genres)];
+  const have = new Set([...items, ...bundles].map(x => x.gid)), placed = new Set(A.order.map(o => o.gid));
+  const order = [...A.order.filter(o => have.has(o.gid)), ...B.order.filter(o => have.has(o.gid) && !placed.has(o.gid))];
+  // 挨拶リスト: 同じサークルを両方で別々に足していたら、1 つにまとめる
+  const same = [], cls = new Map();
+  [...A.circles, ...B.circles].forEach(({ gid, c }) => { let s = same.find(x => x.gid === gid || x.key === circleKey(c)); if (!s) same.push(s = { gid, key:circleKey(c) }); if (!cls.has(gid)) cls.set(gid, s.gid); });
+  const greetings = [...A.greetings], at = new Map();
+  A.greetings.forEach((g, i) => { if (g.circle && !at.has(cls.get(g.circle))) at.set(cls.get(g.circle), i); });
+  extra(A.greetings, B.greetings).forEach(g => {
+    const i = g.circle ? at.get(cls.get(g.circle)) : undefined;
+    if (i === undefined) { greetings.push(g); return; }
+    const h = greetings[i], keep = h.gid < g.gid ? h.gid : g.gid;
+    gone.add(keep === h.gid ? g.gid : h.gid);
+    greetings[i] = { ...fillIn(h, g), gid:keep, done:!!(h.done || g.done) };
+  });
+  // 売上: 足し合わせ、どちらかで消した取引は外す。両方にそれぞれの分があれば、時刻の順に並べる
+  const inMine = new Map(mine.sales.map(h => [h.gid, h])), inTheirs = new Map(theirs.sales.map(h => [h.gid, h]));
+  const added = theirs.sales.filter(h => !inMine.has(h.gid));
+  let sales = [...mine.sales.map(h => sureSale(h, inTheirs.get(h.gid))), ...added].filter(h => !gone.has(h.gid));
+  if (added.length) {
+    if (mine.sales.some(h => !inTheirs.has(h.gid))) {
+      const when = h => `${h.date || ""} ${h.time || ""}`;
+      sales = sales.map((h, i) => [h, i]).sort((a, b) => when(a[0]) < when(b[0]) ? -1 : when(a[0]) > when(b[0]) ? 1 : a[1] - b[1]).map(x => x[0]);
+    } else { const left = new Set(sales.map(h => h.gid)); sales = theirs.sales.filter(h => left.has(h.gid)).map(h => sureSale(h, inMine.get(h.gid))); }   // 相手が全部持っていれば、相手の並びのまま
+  }
+  const inUse = new Set(greetings.filter(g => g.circle).map(g => cls.get(g.circle)));
+  const m = { gid:mine.gid, lid:mine.lid, event:A.event, items, bundles, genres, order, sales, greetings, circles:theirs.circles.filter(c => inUse.has(cls.get(c.gid))) };
+  const now = new Set(packGids(m));
+  m.gone = [...gone].filter(g => !now.has(g));
+  m.newSales = sales.filter(h => !inMine.has(h.gid)).length;
+  m.lostSales = mine.sales.length + m.newSales - sales.length;
+  return m;
+}
+
+// 合わせた物を、この端末の番号に戻して入れる。ev: 同じイベントがあれば、それ（無ければ新しく足す）。from: 元になった物の版
+function unpackEvent(st, ev, p, dev, from) {
+  bumpUid(st); bumpUid(p);
+  const cMine = new Map(st.circles.filter(c => c.gid).map(c => [c.gid, c.id])), { circles, at:cAt } = putCircles(st.circles, p.circles);
+  // 目印から番号へ。前からある物は同じ番号、この端末の番号のままの物（?端末:番号）はその番号、ほかは新しい番号
+  const own = `?${dev}:`, num = new Map(ev ? Object.entries(idsOf(ev)).map(([k, g]) => [g, Number(k.slice(1))]) : []);
+  const ids = { ...((ev && ev.sync && ev.sync.ids) || {}) };
+  const link = (kind, g) => {
+    if (g.startsWith(own)) return Number(g.slice(own.length + 1));
+    if (!num.has(g)) num.set(g, uid());
+    ids[idKey(kind, num.get(g))] = g;
+    return num.get(g);
+  };
+  const kept = (list, make) => { const m = new Map((list || []).filter(x => x.gid).map(x => [x.gid, x.id])); return g => { if (!m.has(g)) m.set(g, make()); return m.get(g); }; };
+  const oldSales = ev ? eventSales(st, ev.id) : [], oldGreets = ev ? st.greetings.filter(g => g.eventId === ev.id) : [];
+  const saleId = kept(oldSales, uid), greetId = kept(oldGreets, uid), genreNo = kept(ev && ev.genres, () => "g" + uid());
+  const evId = ev ? ev.id : uid(), hasGenre = new Set(p.genres.map(g => g.gid));
+  const comps = l => (l || []).map(({ gid, ...c }) => ({ ...c, itemId:link("item", gid) }));
+  const used = usedBy(p.sales), left = (kind, x) => x.stock == null ? null : Math.max(0, x.stock - (used[`${kind}-${x.gid}`] || 0));
+  const genreId = x => x.genreId && hasGenre.has(x.genreId) ? genreNo(x.genreId) : null;
+  const next = { ...p.event, id:evId, gid:p.gid,
+    items: p.items.map(({ lid, ...x }) => ({ ...x, id:link("item", x.gid), genreId:genreId(x), stock:left("item", x) })),
+    bundles: p.bundles.map(({ lid, ...x }) => ({ ...x, id:link("bundle", x.gid), genreId:genreId(x), stock:left("bundle", x), components:comps(x.components) })),
+    genres: p.genres.map(({ lid, none, ...g }) => none ? { id:GENRE_NONE, name:"" } : { ...g, id:genreNo(g.gid) }),
+    registerOrder: p.order.map(o => ({ kind:o.kind, id:link(o.kind, o.gid) })) };
+  const sales = p.sales.map(({ lid, cart, ...h }) => ({ ...h, id:saleId(h.gid), eventId:evId,
+    cart: cart.map(({ gid, components, ...ci }) => ({ ...ci, id:link(ci.kind, gid), ...(components ? { components:comps(components) } : null) })) }));
+  const greets = p.greetings.map(({ lid, circle, ...g }) => ({ ...g, id:greetId(g.gid), eventId:evId, circleId:circle == null ? null : cAt.get(circle) ?? cMine.get(circle) ?? null }));
+  const mineH = new Set(oldSales), mineG = new Set(oldGreets);
+  const put = e => ({ ...st, circles, events: ev ? st.events.map(x => x.id === ev.id ? e : x) : [...st.events, e],
+    history: [...st.history.filter(h => !mineH.has(h)), ...sales], greetings: [...st.greetings.filter(g => !mineG.has(g)), ...greets] });
+  // 記録は、入れ終わったあとの中身から作る（次に比べるときに、何も変えていないのに「変えた」とならないように）
+  const e = { ...next, sync:{ ids } }, q = packEvent(put(e), e, dev), now = new Set(packGids(q));
+  return put({ ...next, sync:{ ...stampOf(q.v.hash, from), known:[...now], gone:p.gone.filter(g => !now.has(g)), ids } });
+}
+
+// 開いたばかりの、何も入っていないイベントか（受け取ったら、これは片付ける）
+const BLANK_NAME = "新しいイベント";
+const isBlankEvent = (st, e) => e.name === BLANK_NAME && !e.date && !e.appDeadline && !(e.submitDeadlines || []).length && !(e.items || []).length && !(e.bundles || []).length
+  && !eventSales(st, e.id).length && !st.greetings.some(g => g.eventId === e.id);
+// 相手のイベントと同じ、この端末のイベント。目印が同じ物か、どちらかがまだ受け渡したことのない、同じ名前の物（開催日が食い違えば別の物）
+function twinOf(st, { gid, fresh, others, event }) {
+  const ev = st.events.find(e => e.gid && e.gid === gid);
+  if (ev || event.name === BLANK_NAME) return ev;
+  const l = st.events.filter(e => (fresh || !e.sync) && !others.includes(e.gid) && e.name === event.name && (!e.date || !event.date || e.date === event.date));
+  return l.length === 1 ? l[0] : undefined;
+}
+// 相手から届いたイベントを入れる。返すのは { st, evId, added, newSales, lostSales } か、どちらの内容にするか聞くとき { ask:true, evId }。
+// as があれば、渡した側も目印を読み替える（渡した側のイベントが、この端末が前にほかの端末と受け渡した物と同じだったとき）
+function receiveEvent(st0, p, dev, pick) {
+  let st = withGids(st0), ev = twinOf(st, p), as;
+  if (!ev) {
+    const blank = st.events.length === 1 && isBlankEvent(st, st.events[0]);
+    const s2 = unpackEvent(blank ? { ...st, events:[] } : st, null, p, dev, [p.v]);
+    return { st:s2, evId:s2.events[s2.events.length - 1].id, added:true, newSales:p.sales.length, lostSales:0 };
+  }
+  const id = ev.id, mineOf = () => { ev = st.events.find(e => e.id === id); return packEvent(st, ev, dev); };
+  st = withGids(st, [id]); let mine = mineOf();
+  if (mine.gid !== p.gid) {
+    if (!ev.sync) { st = renameEvent(st, id, sameThings(mine, p)); mine = mineOf(); }   // この端末の物は、まだどことも受け渡していない → 相手の目印に合わせる
+    else { as = sameThings(p, mine); p = renamePack(p, as); }
+  }
+  const m = mergePacks(mine, p, pick);
+  if (!m) return { ask:true, evId:id };
+  return { st:unpackEvent(st, ev, m, dev, [mine.v, p.v]), evId:id, added:false, newSales:m.newSales, lostSales:m.lostSales, ...(as ? { as:Object.fromEntries(as) } : null) };
+}
+// 渡し終えた側に記録を付ける（中身は変えない）。p: 渡した物、as0: 受け取った側からの目印の読み替え表
+function markShared(st, p, as0) {
+  if (as0) { const as = new Map(Object.entries(as0)); st = renameEvent(st, p.lid, as); p = renamePack(p, as); }
+  const cv = new Map(p.circles.map(c => [c.gid, stampOf(c.v.hash, [c.v])])), ids = {};
+  p.items.forEach(x => { ids[idKey("item", x.lid)] = x.gid; }); p.bundles.forEach(x => { ids[idKey("bundle", x.lid)] = x.gid; });
+  return { ...st, events:st.events.map(e => e.gid === p.gid ? { ...e, sync:{ ...stampOf(p.v.hash, [p.v]), known:packGids(p), gone:p.gone, ids:{ ...ids, ...idsOf(e) } } } : e),
+    circles:st.circles.map(c => cv.has(c.gid) ? { ...c, sync:cv.get(c.gid) } : c) };
+}
+
+// ── 送る形（PC 版のデータのファイルも同じ形） ──
+// 同じ画像が取引ごとに入っているので、一度だけにする（文字の中では「@番号」で指す）
+function foldImages(v) {
+  const list = [], at = new Map();
+  const walk = x => {
+    if (typeof x === "string") { if (x.length < 200) return x.startsWith("@") ? "@@" + x.slice(1) : x; let i = at.get(x); if (i === undefined) { i = list.length; list.push(x); at.set(x, i); } return "@" + i; }
+    if (Array.isArray(x)) return x.map(walk);
+    if (x && typeof x === "object") { const o = {}; for (const k in x) if (x[k] !== undefined) o[k] = walk(x[k]); return o; }
+    return x;
+  };
+  const body = walk(v); return { body, long:list };
+}
+function unfoldImages({ body, long }) {
+  const walk = x => {
+    if (typeof x === "string") return x.startsWith("@@") ? "@" + x.slice(2) : x.startsWith("@") ? long[Number(x.slice(1))] : x;
+    if (Array.isArray(x)) return x.map(walk);
+    if (x && typeof x === "object") { const o = {}; for (const k in x) o[k] = walk(x[k]); return o; }
+    return x;
+  };
+  return walk(body);
+}
+const readFolded = d => d && d.body && Array.isArray(d.long) ? unfoldImages(d) : d;
+
+// ── ここまで（端末どうしの受け渡し） ──
+
+// ── PC と iPhone・iPad をつなぐ ─────────────────────────────────
+// PC 版（hanpu/pc。Tauri の窓で、ページに window.__DR_DESK がある）が受け口になり、QR を出す。iPhone・iPad はアプリの中で QR を読み、
+// 同じ Wi-Fi の中で直接つながる（WebRTC のデータチャネル）。間にサーバーは入らない。
+// 頼みごとは全部 iPhone・iPad の側から出し（ask）、PC が返事をする（deskAnswer）。中身は { t:種類, … } の文字（JSON）
+const LINK_VER = 1;
+const lsGet = k => { try { return localStorage.getItem(k); } catch (e) { return null; } };
+const lsSet = (k, v) => { try { if (v == null) localStorage.removeItem(k); else localStorage.setItem(k, v); } catch (e) { /* 保存できなくても続ける */ } };
+const DEV_KEY = "doujinPOS_dev", PC_KEY = "doujinPOS_pc", PC_SHOW_KEY = "doujinPOS_pcLink", LINKED_KEY = "doujinPOS_linked";
+let devId = null;
+const deviceId = () => { if (!devId) { devId = lsGet(DEV_KEY); if (!devId) lsSet(DEV_KEY, devId = newGid()); } return devId; };
+// 今のデータの出し入れ（App が入れる）
+const shareStore = { get:null, set:null, show:null };
+const shareApi = { open:null };
+const canDial = () => !DESK && AUTO_SAVE && typeof RTCPeerConnection !== "undefined";
+// PC 版をまだ公開していないあいだ、iPhone・iPad のメニューには出さない（メニューの見出しを長押しすると出る）
+const pcMenuOn = () => !!DESK || (canDial() && lsGet(PC_SHOW_KEY) === "1");
+
+// この端末の一覧（相手が、渡す物があるかを見比べるため）。s・gone: 取引の目印、v: 中身の版（まだ受け渡していなければ null）
+function shareList(st) {
+  return {
+    events: st.events.filter(e => e.sync || !isBlankEvent(st, e)).map(e => {
+      const p = packEvent(st, e, deviceId());
+      return { lid:e.id, gid:e.gid || null, fresh:!e.sync, name:e.name, date:e.date || "", color:e.color, n:p.sales.length, yen:p.sales.reduce((s, h) => s + (h.total || 0), 0),
+        s:p.sales.map(h => h.gid).filter(Boolean), gone:p.gone, v:e.sync ? p.v : null };
+    }),
+    circles: packCircles(st).map(({ gid, c, v }) => ({ gid:gid || null, k:hashText(circleKey(c)), v })),
+  };
+}
+// 渡す側の1行（g。from: 渡す側の一覧）と、受け取る側の一覧を見比べて、渡すと何が増える・変わるかを出す
+function shareDiff(g, from, list) {
+  let r = list.find(x => x.gid && x.gid === g.gid); const known = !!r;
+  if (!r && g.name !== BLANK_NAME) { const l = list.filter(x => (g.fresh || x.fresh) && !from.some(y => y !== g && y.gid && y.gid === x.gid) && x.name === g.name && (!x.date || !g.date || x.date === g.date)); if (l.length === 1) r = l[0]; }
+  if (!r) return { fresh:true, add:g.n, less:0, change:true };
+  if (!known || !r.v || !g.v) return { fresh:false, add:0, less:0, change:true };   // 別々に作った同じ名前のイベント。何が増えるかは、合わせてみるまで分からない
+  const has = new Set([...r.s, ...r.gone]), drop = new Set(g.gone);
+  return { fresh:false, add:g.n - g.s.filter(x => has.has(x)).length, less:r.s.filter(x => drop.has(x)).length, change:sideOf(r.v, g.v) !== "mine" };
+}
+const circleDiff = (list, others) => list.filter(c => { const r = others.find(x => x.gid && x.gid === c.gid) || others.find(x => x.k === c.k); return !r || sideOf(r.v, c.v) !== "mine"; });
+const markCircles = (st, list) => { const m = new Map(list.map(c => [c.gid, stampOf(c.v.hash, [c.v])])); return { ...st, circles:st.circles.map(c => m.has(c.gid) ? { ...c, sync:m.get(c.gid) } : c) }; };
+// 渡す物を作る（目印の無い物に付けてから）
+function takeOut(lid) {
+  const st = withGids(shareStore.get(), [lid]); shareStore.set(st);
+  const ev = st.events.find(e => e.id === lid);
+  return ev ? packEvent(st, ev, deviceId()) : null;
+}
+const takeOutCircles = () => { const st = withGids(shareStore.get(), [], true); shareStore.set(st); return packCircles(st); };
+
+// ── iPhone・iPad 側 ──
+// QR の中身: [版 1][合言葉 24][PC の証明書の指紋 32][番号 2][アドレス 4 × 数]
+function pcCode(text) {
+  const m = /#pc=([\w-]{80,})/.exec(text || ""); if (!m) return null;
+  let b; try { b = Uint8Array.from(atob(m[1].replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0)); } catch (e) { return null; }
+  if (b[0] !== 1 || b.length < 63) return null;
+  const b64 = u => btoa(String.fromCharCode(...u)), ips = [];
+  for (let i = 59; i + 4 <= b.length; i += 4) ips.push([...b.slice(i, i + 4)].join("."));
+  return { ufrag:b64(b.slice(1, 7)), pwd:b64(b.slice(7, 25)), fp:[...b.slice(25, 57)].map(x => x.toString(16).padStart(2, "0").toUpperCase()).join(":"), port:b[57] << 8 | b[58], ips };
+}
+// PC からの返事の代わり。ふつうは相手とサーバー越しに取り交わすが、要る物は全部 QR に入っている
+const pcSdp = c => ["v=0", "o=- 1 1 IN IP4 127.0.0.1", "s=-", "t=0 0", "a=ice-lite", "a=group:BUNDLE 0", "a=msid-semantic: WMS",
+  `m=application ${c.port} UDP/DTLS/SCTP webrtc-datachannel`, `c=IN IP4 ${c.ips[0]}`, "a=mid:0", `a=ice-ufrag:${c.ufrag}`, `a=ice-pwd:${c.pwd}`,
+  `a=fingerprint:sha-256 ${c.fp}`, "a=setup:passive", "a=sctp-port:5000", "a=max-message-size:262144",
+  ...c.ips.map((ip, i) => `a=candidate:${i + 1} 1 UDP ${2130706431 - i * 256} ${ip} ${c.port} typ host`), "a=end-of-candidates", ""].join("\r\n");
+// PC につなぐ。返すのは { ask(頼みごと) → 返事, close(), onClose }。一つの知らせは [長さ 4 バイト][中身] を 16KB ずつに分けて流す
+async function dialPc(code, ms = 8000) {
+  const c = pcCode(code); if (!c) throw new Error("code");
+  const pc = new RTCPeerConnection({ iceServers:[] }), ch = pc.createDataChannel("hanpu", { negotiated:true, id:0 });
+  ch.binaryType = "arraybuffer"; ch.bufferedAmountLowThreshold = 256 * 1024;
+  const wait = new Map(), link = { onClose:null };
+  let no = 0, ended = false, line = Promise.resolve(), parts = [], have = 0, need = -1, slow = 0;
+  const end = () => {
+    if (ended) return;
+    ended = true; clearTimeout(slow); try { pc.close(); } catch (e) { /* もう閉じている */ }
+    wait.forEach(w => w.ng(new Error("closed"))); wait.clear();
+    if (link.onClose) link.onClose();
+  };
+  const join = () => { const o = new Uint8Array(have); let p = 0; for (const b of parts) { o.set(b, p); p += b.length; } return o; };
+  const got = u8 => { const m = JSON.parse(new TextDecoder().decode(u8)), w = wait.get(m.a); if (w) { wait.delete(m.a); if (m.err) w.ng(new Error(m.err)); else w.ok(m); } };
+  ch.onmessage = e => {
+    parts.push(new Uint8Array(e.data)); have += e.data.byteLength;
+    for (;;) {
+      if (need < 0) { if (have < 4) return; const j = join(); need = new DataView(j.buffer).getUint32(0); parts = [j.subarray(4)]; have = j.length - 4; }
+      if (have < need) return;
+      const j = join(), m = j.subarray(0, need); parts = [j.subarray(need)]; have = j.length - need; need = -1; got(m);
+    }
+  };
+  ch.onclose = end;
+  try {
+    await pc.setLocalDescription(await pc.createOffer());
+    await pc.setRemoteDescription({ type:"answer", sdp:pcSdp(c) });
+    await new Promise((ok, ng) => {
+      const t = setTimeout(() => ng(new Error("timeout")), ms);
+      ch.onopen = () => { clearTimeout(t); ok(); };
+      pc.onconnectionstatechange = () => {
+        const s = pc.connectionState; clearTimeout(slow);
+        if (s === "failed" || s === "closed") { clearTimeout(t); ng(new Error("failed")); if (ch.readyState !== "connecting") end(); }
+        else if (s === "disconnected") slow = setTimeout(end, 4000);
+      };
+    });
+  } catch (e) { end(); throw e; }
+  const write = async u8 => {
+    const h = new Uint8Array(4 + u8.length); new DataView(h.buffer).setUint32(0, u8.length); h.set(u8, 4);
+    for (let i = 0; i < h.length; i += 16384) {
+      while (ch.bufferedAmount > 1048576) { if (ended) return; await new Promise(r => { const f = () => { ch.removeEventListener("bufferedamountlow", f); clearTimeout(t); r(); }, t = setTimeout(f, 500); ch.addEventListener("bufferedamountlow", f); }); }
+      if (ended) return;
+      ch.send(h.subarray(i, i + 16384));
+    }
+  };
+  link.ask = msg => new Promise((ok, ng) => {
+    if (ended) { ng(new Error("closed")); return; }
+    const q = ++no; wait.set(q, { ok, ng });
+    line = line.then(() => write(new TextEncoder().encode(JSON.stringify({ ...msg, q })))).catch(end);
+  });
+  link.close = end;
+  return link;
+}
+
+// QR を読む部品（jsQR）は、使うときに初めて読み込む
+let scanLib = null;
+const loadScan = () => scanLib || (scanLib = new Promise((ok, ng) => {
+  const s = document.createElement("script"); s.src = "scan.js";
+  s.onload = () => ok(window.jsQR); s.onerror = () => { scanLib = null; ng(new Error("scan")); };
+  document.head.appendChild(s);
+}));
+const readQr = (qr, cx, src, sw, sh, size, side) => {
+  const k = Math.min(1, size / Math.min(sw, sh)), w = Math.round((side ? side : sw) * k), h = Math.round((side ? side : sh) * k);
+  cx.canvas.width = w; cx.canvas.height = h;
+  if (side) cx.drawImage(src, (sw - side) / 2, (sh - side) / 2, side, side, 0, 0, w, h); else cx.drawImage(src, 0, 0, w, h);
+  const d = cx.getImageData(0, 0, w, h), r = qr(d.data, w, h, { inversionAttempts:"dontInvert" });
+  return r && pcCode(r.data) ? r.data : null;
+};
+function QrScan({ onCode }) {
+  const video = useRef(null), file = useRef(null);
+  const [state, setState] = useState("wait"); // wait / live / none（カメラが使えない）
+  const [miss, setMiss] = useState(false);     // 写真に QR が見つからない
+  const cb = useRef(onCode); cb.current = onCode;
+  useEffect(() => {
+    let alive = true, stream = null, timer = 0;
+    const cx = document.createElement("canvas").getContext("2d", { willReadFrequently:true });
+    const stop = () => { if (stream) stream.getTracks().forEach(t => t.stop()); };
+    (async () => {
+      try {
+        const [qr, st] = await Promise.all([loadScan(), navigator.mediaDevices.getUserMedia({ audio:false, video:{ facingMode:"environment", width:{ ideal:1280 }, height:{ ideal:720 } } })]);
+        stream = st; if (!alive) { stop(); return; }
+        const v = video.current; v.srcObject = st; await v.play(); setState("live");
+        const look = () => {
+          if (!alive) return;
+          const hit = v.videoWidth ? readQr(qr, cx, v, v.videoWidth, v.videoHeight, 720, Math.min(v.videoWidth, v.videoHeight)) : null;
+          if (hit) { stop(); cb.current(hit); return; }
+          timer = setTimeout(look, 110);
+        };
+        look();
+      } catch (e) { if (alive) setState("none"); }
+    })();
+    return () => { alive = false; clearTimeout(timer); stop(); };
+  }, []);
+  const onFile = e => {
+    const f = e.target.files[0]; e.target.value = ""; if (!f) return;
+    setMiss(false);
+    const img = new Image(), url = URL.createObjectURL(f);
+    const done = hit => { URL.revokeObjectURL(url); if (hit) cb.current(hit); else setMiss(true); };
+    img.onerror = () => done(null);
+    img.onload = () => loadScan().then(qr => {
+      const cx = document.createElement("canvas").getContext("2d", { willReadFrequently:true });
+      done([900, 1600, 500].reduce((hit, s) => hit || readQr(qr, cx, img, img.naturalWidth, img.naturalHeight, s), null));
+    }).catch(() => done(null));
+    img.src = url;
+  };
+  return (
+    <div style={{ display:"flex", flexDirection:"column", alignItems:"center", gap:12, padding:"6px 0 4px" }}>
+      <div style={{ color:C.text, fontSize:fz(13), fontWeight:700, textAlign:"center" }}>PC の頒布レジに出した QR を映す</div>
+      <div style={{ position:"relative", width:"min(100%, 300px)", aspectRatio:"1 / 1", borderRadius:16, overflow:"hidden", background:"#111" }}>
+        <video ref={video} playsInline muted style={{ position:"absolute", inset:0, width:"100%", height:"100%", objectFit:"cover", display: state === "none" ? "none" : "block" }} />
+        {state === "live" && <div aria-hidden="true" style={{ position:"absolute", inset:"14%", borderRadius:14, border:"3px solid rgba(255,255,255,0.9)", boxShadow:"0 0 0 400px rgba(0,0,0,0.28)" }} />}
+        {state === "none" && <div style={{ position:"absolute", inset:0, display:"flex", alignItems:"center", justifyContent:"center", color:"#ddd", fontSize:fz(13), fontWeight:700, textAlign:"center", padding:20 }}>カメラを使えません</div>}
+      </div>
+      <button onClick={() => file.current && file.current.click()} style={{ ...linkBtn(false), width:"auto", padding:"0 18px" }}>写真から読み取る</button>
+      <input ref={file} type="file" accept="image/*" onChange={onFile} style={{ display:"none" }} />
+      {miss && <div style={{ color:C.danger, fontSize:fz(12), fontWeight:700 }}>QR が見つかりませんでした</div>}
+    </div>
+  );
+}
+
+const linkBtn = (main, off) => ({ width:"100%", height:46, borderRadius:12, cursor: off ? "default" : "pointer", fontSize:fz(14), fontWeight:800, whiteSpace:"nowrap",
+  border: main ? "none" : `1px solid ${C.border}`, background: main ? C.accent : C.surface, color: main ? "#fff" : C.sub, opacity: off ? 0.4 : 1 });
+const LinkDot = ({ on }) => <span aria-hidden="true" style={{ width:8, height:8, borderRadius:"50%", flexShrink:0, background: on ? C.success : C.muted }} />;
+const LinkCheck = ({ on, off }) => (
+  <span aria-hidden="true" style={{ width:24, height:24, borderRadius:7, boxSizing:"border-box", flexShrink:0, opacity: off ? 0.5 : 1,
+    border:`2px solid ${on ? C.accent : C.border}`, background: on ? C.accent : C.surface, display:"flex", alignItems:"center", justifyContent:"center", color:"#fff" }}>
+    {on && <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3.4" strokeLinecap="round" strokeLinejoin="round"><polyline points="20 6 9 17 4 12"/></svg>}
+  </span>
+);
+const shareWord = d => d.fresh ? ["新規"] : [d.add > 0 && `売上 +${d.add}件`, d.less > 0 && `取消 ${d.less}件`, d.change && "内容の変更"].filter(Boolean);
+const doneWord = r => [r.newSales > 0 && `売上 +${r.newSales}件`, r.lostSales > 0 && `取消 ${r.lostSales}件`].filter(Boolean).join("・");
+const shortDate = d => d ? `${Number(d.slice(5, 7))}/${Number(d.slice(8, 10))}` : "";
+const CIRCLES = "circles";
+
+// どちらの内容にするか（両方で変えているとき）
+function PickSide({ name, here, onPick }) {
+  const btn = (label, v, main) => <button key={v || "x"} onClick={() => onPick(v)} style={{ ...linkBtn(main), flex:1, width:"auto", padding:"0 4px", fontSize:fz(13) }}>{label}</button>;
+  return (
+    <div style={{ position:"fixed", inset:0, zIndex:9750, background:"rgba(0,0,0,0.45)", display:"flex", alignItems:"center", justifyContent:"center", padding:20 }} onClick={e => { e.stopPropagation(); onPick(null); }}>
+      <div role="alertdialog" onClick={e => e.stopPropagation()} style={{ background:C.surface, borderRadius:18, padding:"22px 20px 20px", maxWidth:340, width:"100%", border:`1px solid ${C.border}`, boxSizing:"border-box" }}>
+        <p style={{ color:C.text, fontSize:fz(14), fontWeight:700, textAlign:"center", lineHeight:1.7, margin:"0 0 6px", whiteSpace:"pre-line" }}>{`「${name}」は両方で内容を変えています。\nどちらの内容にしますか？`}</p>
+        <div style={{ color:C.muted, fontSize:fz(12), textAlign:"center", lineHeight:1.6, marginBottom:16 }}>売上は、どちらを選んでも両方の分が残ります</div>
+        <div style={{ display:"flex", gap:8 }}>{[btn(here, "here", true), btn("PC", "pc", true), btn("キャンセル", null, false)]}</div>
+      </div>
+    </div>
+  );
+}
+
+function PcSheet({ first, onClose }) {
+  const here = deviceKind() || "スマホ";
+  const saved = useRef(null); if (saved.current === null) { try { saved.current = JSON.parse(lsGet(PC_KEY)) || {}; } catch (e) { saved.current = {}; } }
+  const [mode, setMode] = useState(first || saved.current.code ? "dial" : "scan"); // scan / dial / fail / on
+  const [pc, setPc] = useState({ name:saved.current.name || "PC", list:null });
+  const [dir, setDir] = useState("give");
+  const [off, setOff] = useState({});     // チェックを外した・付けた行
+  const [busy, setBusy] = useState(null); // 受け渡し中の行
+  const [done, setDone] = useState({});   // 終わった行 → 結果の言葉
+  const [pick, setPick] = useState(null);
+  const link = useRef(null), alive = useRef(true), busyRef = useRef(false), last = useRef(first || saved.current.code);
+  const [why, setWhy] = useState("");
+
+  const dial = async code => {
+    last.current = code; setWhy(""); setMode("dial"); if (link.current) { link.current.onClose = null; link.current.close(); link.current = null; }
+    try {
+      const l = await dialPc(code);
+      if (!alive.current) { l.close(); return; }
+      link.current = l; l.onClose = () => { if (link.current === l) { link.current = null; if (alive.current) { setMode("fail"); setBusy(null); busyRef.current = false; setPick(null); } } };
+      const r = await l.ask({ t:"hi", v:LINK_VER, name:here });
+      saved.current = { code:"#pc=" + /#pc=([\w-]+)/.exec(code)[1], name:r.name }; lsSet(PC_KEY, JSON.stringify(saved.current));
+      if (alive.current) { setPc({ name:r.name, list:r.list }); setOff({}); setDone({}); setMode("on"); }
+    } catch (e) {
+      if (!alive.current) return;
+      if (e.message === "version" && link.current) { link.current.onClose = null; link.current.close(); link.current = null; }
+      setWhy(e.message); setMode("fail");
+    }
+  };
+  useEffect(() => {
+    alive.current = true;
+    if (first || saved.current.code) dial(first || saved.current.code);
+    // 裏に回っているあいだに切れたら、戻ったときにつなぎ直す
+    const back = () => { if (document.visibilityState === "visible" && !link.current && last.current && alive.current && modeRef.current === "fail") dial(last.current); };
+    document.addEventListener("visibilitychange", back);
+    return () => { alive.current = false; document.removeEventListener("visibilitychange", back); if (link.current) { link.current.onClose = null; link.current.close(); link.current = null; } };
+  }, []);
+  const modeRef = useRef(mode); modeRef.current = mode;
+
+  // 渡す側・受け取る側の一覧を見比べて、行を作る
+  const give = dir === "give";
+  const rows = useMemo(() => {
+    if (mode !== "on" || !pc.list) return [];
+    const mine = shareList(shareStore.get()), from = give ? mine : pc.list, to = give ? pc.list : mine;
+    const rows = from.events.map(e => { const d = shareDiff(e, from.events, to.events); return { key:"e" + e.lid, lid:e.lid, name:e.name, sub:[shortDate(e.date), e.n ? `売上 ${e.n}件 ${fmt(e.yen)}` : ""].filter(Boolean).join("　"), words:shareWord(d) }; });
+    const cd = circleDiff(from.circles, to.circles);
+    if (from.circles.length) rows.push({ key:CIRCLES, name:"サークル帳", sub:`${from.circles.length}件`, words:cd.length ? [`${cd.length}件`] : [] });
+    return rows;
+  }, [mode, give, pc.list, done]);
+  const checked = r => done[r.key] === undefined && (off[r.key] === undefined ? r.words.length > 0 : off[r.key]);
+  const todo = rows.filter(checked);
+  const ask = m => link.current ? link.current.ask(m) : Promise.reject(new Error("closed"));
+  const choose = name => new Promise(ok => setPick({ name, ok }));
+
+  const runOne = async r => {
+    if (r.key === CIRCLES) {
+      if (give) {
+        const all = takeOutCircles(), want = new Set(circleDiff(all.map(({ gid, c, v }) => ({ gid, k:hashText(circleKey(c)), v })), pc.list.circles).map(c => c.gid)), list = all.filter(c => want.has(c.gid));
+        await ask({ t:"circles", list:foldImages(list) });
+        shareStore.set(markCircles(shareStore.get(), list));
+      } else {
+        const list = unfoldImages((await ask({ t:"getCircles" })).list);
+        shareStore.set(receiveCircles(shareStore.get(), list).st);
+        await ask({ t:"gotCircles" });
+      }
+      return "";
+    }
+    if (give) {
+      const p = takeOut(r.lid); if (!p) return null;
+      const ev = foldImages(p); let a = await ask({ t:"put", ev });
+      if (a.ask) { const s = await choose(r.name); if (!s) return null; a = await ask({ t:"put", ev, pick: s === "here" ? "theirs" : "mine" }); }
+      shareStore.set(markShared(shareStore.get(), p, a.r.as));
+      return doneWord(a.r);
+    }
+    const p = unfoldImages((await ask({ t:"get", lid:r.lid })).ev);
+    let a = receiveEvent(shareStore.get(), p, deviceId());
+    if (a.ask) { const s = await choose(r.name); if (!s) return null; a = receiveEvent(shareStore.get(), p, deviceId(), s === "here" ? "mine" : "theirs"); }
+    shareStore.set(a.st);
+    await ask({ t:"got", lid:r.lid, as:a.as });
+    return doneWord(a);
+  };
+  const run = async () => {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    const ends = {};
+    try {
+      for (const r of todo) { setBusy(r.key); const w = await runOne(r); if (w !== null) { ends[r.key] = w; setDone({ ...ends }); } }
+      const { list } = await ask({ t:"list" }); setPc(p => ({ ...p, list }));
+    } catch (e) { if (link.current) link.current.close(); }   // 途中で切れたら、つなぎ直しの画面にする（終わった分はそのまま残る）
+    busyRef.current = false;
+    if (alive.current) { setBusy(null); setOff({}); }
+  };
+  const turn = d => { if (busyRef.current) return; setDir(d); setOff({}); setDone({}); };
+
+  const head = (
+    <div style={{ display:"flex", alignItems:"center", gap:8, minWidth:0 }}>
+      <span style={{ fontSize:fz(15), fontWeight:800, color:C.text, flexShrink:0 }}>PC とつなぐ</span>
+      {mode === "on" && <span style={{ display:"inline-flex", alignItems:"center", gap:5, minWidth:0, fontSize:fz(12), fontWeight:700, color:C.success }}><LinkDot on /><span style={{ overflow:"hidden", textOverflow:"ellipsis", whiteSpace:"nowrap" }}>{pc.name}</span></span>}
+    </div>
+  );
+  return (
+    <InfoSheet head={head} onClose={() => { if (!busyRef.current) onClose(); }}>
+      {mode === "scan" && <QrScan onCode={dial} />}
+      {mode === "dial" && <div style={{ padding:"44px 0 48px", textAlign:"center", color:C.sub, fontSize:fz(14), fontWeight:700 }}>つないでいます…</div>}
+      {mode === "fail" && (
+        <div style={{ padding:"18px 0 4px" }}>
+          <div style={{ textAlign:"center", color:C.text, fontSize:fz(14), fontWeight:700, marginBottom:6 }}>PC につながりません</div>
+          <div style={{ textAlign:"center", color:C.muted, fontSize:fz(12), lineHeight:1.7, marginBottom:18 }}>{why === "version" ? "PC と iPhone・iPad の頒布レジを、どちらも新しくしてください" : "PC の頒布レジを開き、同じ Wi-Fi につないでください"}
+            {why !== "version" && !saved.current.name && <><br/>PC に Windows の確認が出ていたら「許可」を押してください</>}</div>
+          <div style={{ display:"flex", gap:8 }}>
+            <button onClick={() => dial(last.current)} style={linkBtn(true)}>つなぎ直す</button>
+            <button onClick={() => setMode("scan")} style={linkBtn(false)}>QR を読み取る</button>
+          </div>
+        </div>
+      )}
+      {mode === "on" && (
+        <>
+          <SegCtrl options={[{ id:"give", label:"PC へ渡す" }, { id:"take", label:"PC から受け取る" }]} value={dir} onChange={turn} />
+          <div style={{ margin:"10px 0 12px", border:`1px solid ${C.border}`, borderRadius:14, background:C.surface, overflow:"hidden" }}>
+            {rows.length === 0 && <div style={{ padding:"30px 0", textAlign:"center", color:C.muted, fontSize:fz(13) }}>{give ? "渡すイベントがありません" : "PC にイベントがありません"}</div>}
+            {rows.map((r, i) => {
+              const fin = done[r.key], on = checked(r), now = busy === r.key;
+              return (
+                <button key={r.key} role="checkbox" aria-checked={on} disabled={!!busy || fin !== undefined} onClick={() => setOff(p => ({ ...p, [r.key]:!on }))} className="no-press"
+                  style={{ width:"100%", display:"flex", alignItems:"center", gap:11, minHeight:56, padding:"8px 12px", border:"none", borderTop: i ? `1px solid ${C.border}` : "none", background:"none", textAlign:"left", cursor: busy ? "default" : "pointer" }}>
+                  {fin !== undefined
+                    ? <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke={C.success} strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ flexShrink:0 }}><polyline points="20 6 9 17 4 12"/></svg>
+                    : <LinkCheck on={on} off={!!busy && !now} />}
+                  <span style={{ flex:1, minWidth:0 }}>
+                    <span style={{ display:"block", color:C.text, fontSize:fz(14), fontWeight:700, overflow:"hidden", textOverflow:"ellipsis", whiteSpace:"nowrap" }}>{r.name}</span>
+                    {r.sub && <span style={{ display:"block", color:C.muted, fontSize:fz(11), marginTop:1 }}>{r.sub}</span>}
+                  </span>
+                  <span style={{ flexShrink:0, maxWidth:"42%", textAlign:"right", fontSize:fz(12), fontWeight:800, lineHeight:1.4, color: fin !== undefined ? C.success : r.words.length ? C.accent : C.muted }}>
+                    {now ? "…" : fin !== undefined ? fin || (give ? "渡しました" : "受け取りました") : r.words.length ? r.words.map(w => <span key={w} style={{ display:"block" }}>{w}</span>) : "同じ"}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+          <button onClick={run} disabled={!!busy || !todo.length} style={linkBtn(true, !busy && !todo.length)}>
+            {busy ? (give ? "渡しています…" : "受け取っています…") : give ? "渡す" : "受け取る"}
+          </button>
+        </>
+      )}
+      {pick && <PickSide name={pick.name} here={here} onPick={v => { const ok = pick.ok; setPick(null); ok(v); }} />}
+    </InfoSheet>
+  );
+}
+// カメラのアプリで QR を読むと、ホーム画面のアプリではなく Safari で開いてしまう（データは別）。そのままつなぐ前に知らせる
+function PcFromLink({ code, onGo, onClose }) {
+  return (
+    <InfoSheet head={<span style={{ fontSize:fz(15), fontWeight:800, color:C.text }}>PC とつなぐ</span>} onClose={onClose}>
+      <div style={{ color:C.text, fontSize:fz(14), fontWeight:600, lineHeight:1.8, padding:"8px 2px 16px" }}>ホーム画面の頒布レジを使っているときは、そのアプリの「メニュー」→「PC とつなぐ」で読み取ってください。</div>
+      <div style={{ display:"flex", gap:8 }}>
+        <button onClick={() => onGo(code)} style={linkBtn(true)}>この画面でつなぐ</button>
+        <button onClick={onClose} style={linkBtn(false)}>閉じる</button>
+      </div>
+    </InfoSheet>
+  );
+}
+function PhoneShare() {
+  const [open, setOpen] = useState(null); // null / { first } / { from:コード }
+  useEffect(() => {
+    shareApi.open = () => setOpen({});
+    if (canDial() && pcCode(location.hash)) {
+      const code = location.hash; try { history.replaceState(null, "", location.pathname); } catch (e) { /* 消せなくても続ける */ }
+      lsSet(PC_SHOW_KEY, "1"); setOpen({ from:code });
+    }
+    return () => { shareApi.open = null; };
+  }, []);
+  if (!open) return null;
+  if (open.from) return <PcFromLink code={open.from} onGo={code => setOpen({ first:code })} onClose={() => setOpen(null)} />;
+  return <PcSheet first={open.first} onClose={() => setOpen(null)} />;
+}
+
+// ── PC 側 ──
+// iPhone・iPad からの頼みごとに返事をする。given: 渡した物（受け取った知らせが来たら、渡し終えた印を付ける）
+async function deskAnswer(client, m, note) {
+  const key = client.id + ":" + m.lid;
+  if (m.t === "hi") {
+    if (m.v !== LINK_VER) throw new Error("version");
+    client.name = m.name || "iPhone"; client.given = new Map(); note.changed();
+    return { v:LINK_VER, name:note.name, list:shareList(shareStore.get()) };
+  }
+  if (m.t === "list") return { list:shareList(shareStore.get()) };
+  if (m.t === "put") {
+    const p = unfoldImages(m.ev);
+    if (!client.kept) { client.kept = true; await deskCall("data_keep").catch(() => {}); }   // 受け取る前のデータを、控えに取っておく
+    const r = receiveEvent(shareStore.get(), p, deviceId(), m.pick);
+    if (r.ask) return { ask:true };
+    shareStore.set(r.st);
+    note.log({ name:p.event.name, word:doneWord(r) || "受け取りました", evId:r.evId, from:client.name });
+    return { r:{ added:r.added, newSales:r.newSales, lostSales:r.lostSales, as:r.as } };
+  }
+  if (m.t === "get") { const p = takeOut(m.lid); if (!p) throw new Error("none"); client.given.set(key, p); return { ev:foldImages(p) }; }
+  if (m.t === "got") { const p = client.given.get(key); if (p) { shareStore.set(markShared(shareStore.get(), p, m.as)); note.log({ name:p.event.name, word:"渡しました", from:client.name }); } return {}; }
+  if (m.t === "circles") {
+    const r = receiveCircles(shareStore.get(), unfoldImages(m.list)); shareStore.set(r.st);
+    note.log({ name:"サークル帳", word:[r.added && `追加 ${r.added}件`, r.changed && `変更 ${r.changed}件`].filter(Boolean).join("・") || "受け取りました", from:client.name });
+    return { added:r.added, changed:r.changed };
+  }
+  if (m.t === "getCircles") { const list = takeOutCircles(); client.given.set(CIRCLES, list); return { list:foldImages(list) }; }
+  if (m.t === "gotCircles") { const list = client.given.get(CIRCLES); if (list) { shareStore.set(markCircles(shareStore.get(), list)); note.log({ name:"サークル帳", word:"渡しました", from:client.name }); } return {}; }
+  throw new Error("unknown");
+}
+function DeskShare() {
+  const [open, setOpen] = useState(false);
+  const [info, setInfo] = useState(null);     // { svg, name } / { err }
+  const [clients, setClients] = useState([]);
+  const [log, setLog] = useState([]);
+  const [showQr, setShowQr] = useState(false);
+  const conn = useRef(new Map()), nameRef = useRef("PC");
+  const start = (cmd = "link_start") => deskCall(cmd).then(i => { nameRef.current = i.name || "PC"; setInfo(i); }, e => setInfo({ err:String(e) }));
+  useEffect(() => {
+    const m = conn.current, refresh = () => setClients([...m.values()].filter(c => c.name).map(c => ({ id:c.id, name:c.name })));
+    const note = { get name() { return nameRef.current; }, changed:() => { lsSet(LINKED_KEY, "1"); setShowQr(false); refresh(); },
+      log: x => { const d = new Date(); setLog(p => [{ ...x, at:`${d.getHours()}:${String(d.getMinutes()).padStart(2, "0")}`, key:Math.random() }, ...p].slice(0, 30)); setOpen(true); } };
+    const reply = (id, o) => deskCall("link_send", new TextEncoder().encode(JSON.stringify(o)), { headers:{ client:String(id) } });
+    const un = DESK.event.listen("link", ({ payload:{ kind, client, msg } }) => {
+      if (kind === "open") m.set(client, { id:client, line:Promise.resolve() });
+      else if (kind === "close") { m.delete(client); refresh(); }
+      else {
+        const c = m.get(client); if (!c) return;
+        c.line = c.line.then(async () => {   // 1つずつ順に返事をする
+          const q = JSON.parse(new TextDecoder().decode(await deskCall("link_take", { id:msg })));
+          let a; try { a = await deskAnswer(c, q, note); } catch (e) { a = { err:e.message || "error" }; }
+          await reply(client, { ...a, a:q.q });
+        }).catch(() => {});
+      }
+    });
+    if (lsGet(LINKED_KEY) === "1") start();   // 一度つないだことがあれば、開いたときから待つ（iPhone から QR なしでつながるように）
+    shareApi.open = () => { setOpen(true); start(); };
+    return () => { shareApi.open = null; un.then(f => f()); };
+  }, []);
+  // 開いているあいだに Wi-Fi をつなぎ替えたら、QR も作り直す
+  useEffect(() => { if (!open) return undefined; const t = setInterval(() => start(), 4000); return () => clearInterval(t); }, [open]);
+  useEffect(() => { if (!open) return undefined; const key = e => { if (e.key === "Escape") setOpen(false); }; window.addEventListener("keydown", key); return () => window.removeEventListener("keydown", key); }, [open]);
+  if (!open) return null;
+  const qr = info && info.svg && (!clients.length || showQr);
+  return (
+    <InfoSheet head={<span style={{ fontSize:fz(15), fontWeight:800, color:C.text }}>iPhone・iPad とつなぐ</span>} onClose={() => setOpen(false)}>
+      {info && info.err && <div style={{ padding:"34px 0", textAlign:"center", color:C.text, fontSize:fz(13), fontWeight:700 }}>{info.err === "network" ? "Wi-Fi か LAN につないでください" : "受け口を用意できませんでした"}</div>}
+      {clients.map(c => (
+        <div key={c.id} style={{ display:"flex", alignItems:"center", gap:8, padding:"6px 2px 8px", color:C.success, fontSize:fz(13), fontWeight:800 }}><LinkDot on />{c.name} とつながっています</div>
+      ))}
+      {qr && (
+        <div style={{ display:"flex", flexDirection:"column", alignItems:"center", gap:10, padding:"8px 0 6px" }}>
+          <div role="img" aria-label="つなぐための QR" style={{ width:232, height:232, padding:12, boxSizing:"border-box", background:"#fff", borderRadius:14, border:`1px solid ${C.border}` }} dangerouslySetInnerHTML={{ __html:info.svg }} />
+          <div style={{ color:C.sub, fontSize:fz(12), fontWeight:700, textAlign:"center" }}>iPhone・iPad の頒布レジで「メニュー」→「PC とつなぐ」</div>
+        </div>
+      )}
+      {log.length > 0 && (
+        <div style={{ margin:"6px 0 2px", border:`1px solid ${C.border}`, borderRadius:14, background:C.surface, overflow:"hidden" }}>
+          {log.map((x, i) => (
+            <div key={x.key} style={{ display:"flex", alignItems:"center", gap:10, padding:"10px 12px", borderTop: i ? `1px solid ${C.border}` : "none" }}>
+              <div style={{ flex:1, minWidth:0 }}>
+                <div style={{ color:C.text, fontSize:fz(14), fontWeight:700, overflow:"hidden", textOverflow:"ellipsis", whiteSpace:"nowrap" }}>{x.name}</div>
+                <div style={{ color:C.muted, fontSize:fz(11), marginTop:1 }}>{x.at}　{x.from}</div>
+              </div>
+              <span style={{ color:C.success, fontSize:fz(12), fontWeight:800, flexShrink:0 }}>{x.word}</span>
+              {x.evId != null && <SmBtn accent onClick={() => { setOpen(false); shareStore.show(x.evId); }}>売上を見る</SmBtn>}
+            </div>
+          ))}
+        </div>
+      )}
+      {info && info.svg && (
+        <div style={{ display:"flex", justifyContent:"center", gap:8, marginTop:12 }}>
+          {clients.length > 0 && <SmBtn onClick={() => setShowQr(v => !v)}>{showQr ? "QR をしまう" : "ほかの端末もつなぐ"}</SmBtn>}
+          <button title="今までに読み取った端末は、つながらなくなります" onClick={() => start("link_reset")}
+            style={{ padding:"6px 11px", borderRadius:8, cursor:"pointer", fontSize:fz(12), fontWeight:700, border:`1px solid ${C.border}`, color:C.sub, background:C.surface3 }}>QR を作り直す</button>
+        </div>
+      )}
+    </InfoSheet>
+  );
+}
+const ShareHost = React.memo(function ShareHost() { return DESK ? <DeskShare /> : <PhoneShare />; });
+
 // ── MAIN APP ────────────────────────────────────────────────
 // ── メニュー ─────────────────────────────────────────────────
 // 開いている状態はこの部品の中だけで持つ（開くたびにアプリ全体を描き直さない）。
@@ -6663,9 +7538,14 @@ function MenuSwitch({ on }) {
     </span>
   );
 }
-function AppMenu({ isDark, setIsDark, actionMode, setActionMode, onGuide, onExport, onImport, onReset }) {
+function AppMenu({ isDark, setIsDark, actionMode, setActionMode, onGuide, onShare, onExport, onImport, onReset }) {
   const [open, setOpen] = useState(false);
-  useEffect(() => { menuApi.open = () => setOpen(true); return () => { menuApi.open = null; }; }, []);
+  const [pcOn, setPcOn] = useState(pcMenuOn);
+  useEffect(() => { menuApi.open = () => { setPcOn(pcMenuOn()); setOpen(true); }; return () => { menuApi.open = null; }; }, []);
+  // 見出しの長押しで「PC とつなぐ」を出し入れする（PC 版を公開するまでの仮の出し方）
+  const hold = useRef(0);
+  const holdStart = () => { clearTimeout(hold.current); if (!DESK && canDial()) hold.current = setTimeout(() => { lsSet(PC_SHOW_KEY, pcMenuOn() ? null : "1"); setPcOn(pcMenuOn()); }, 900); };
+  const holdEnd = () => clearTimeout(hold.current);
   const [noSleep, setNoSleep] = useState(false);
   useEffect(() => {
     let wakeLock = null;
@@ -6689,6 +7569,9 @@ function AppMenu({ isDark, setIsDark, actionMode, setActionMode, onGuide, onExpo
     { icon:<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><polyline points="7 8 3 12 7 16"/><polyline points="17 8 21 12 17 16"/><line x1="3" y1="12" x2="21" y2="12"/></svg>,
       label:"複製・削除の操作", sub:"一覧の行の複製・削除のしかた",
       seg:[["swipe","スワイプ"],["button","ボタン"]], value:actionMode, onSeg:setActionMode },
+    pcOn && { icon:<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="M13 15H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h13a2 2 0 0 1 2 2v1"/><path d="M6 19h6"/><rect x="16" y="10" width="6" height="11" rx="1.5"/></svg>,
+      label: DESK ? "iPhone・iPad とつなぐ" : "PC とつなぐ", sub: DESK ? "同じ Wi-Fi の端末とデータを渡し合う" : "同じ Wi-Fi の PC とデータを渡し合う",
+      onClick:() => { close(); onShare(); } },
     { icon:<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>,
       label:"バックアップ", sub:"データをJSONファイルで書き出す",
       onClick:() => { close(); onExport(); } },
@@ -6698,7 +7581,7 @@ function AppMenu({ isDark, setIsDark, actionMode, setActionMode, onGuide, onExpo
     { icon:<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke={C.danger} strokeWidth="2.2"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 .49-4.95"/></svg>,
       label:"データをリセット", sub:"全データを初期状態に戻す", color:C.danger,
       onClick:() => { close(); onReset(); } },
-  ];
+  ].filter(Boolean);
   return (
     <div aria-hidden={open ? undefined : "true"} onClick={close}
       style={{ position:"fixed", inset:0, zIndex:9800, pointerEvents: open ? "auto" : "none",
@@ -6709,7 +7592,8 @@ function AppMenu({ isDark, setIsDark, actionMode, setActionMode, onGuide, onExpo
         transform: open ? "none" : "translateY(-100%)", transition:"transform 0.2s cubic-bezier(0.2,0,0,1)", padding:"calc(16px + env(safe-area-inset-top)) 0 20px" }}
         onClick={e => e.stopPropagation()}>
         <div style={{ display:"flex", alignItems:"center", padding:"0 20px 14px", borderBottom:`1px solid ${C.border}`, marginBottom:8 }}>
-          <span style={{ fontSize:fz(16), fontWeight:800, color:C.text }}>メニュー</span>
+          <span onPointerDown={holdStart} onPointerUp={holdEnd} onPointerCancel={holdEnd} onPointerLeave={holdEnd} onContextMenu={e => e.preventDefault()}
+            style={{ fontSize:fz(16), fontWeight:800, color:C.text, userSelect:"none", WebkitUserSelect:"none", WebkitTouchCallout:"none" }}>メニュー</span>
           <button onClick={close} aria-label="閉じる" style={{ marginLeft:"auto", background:"none", border:"none",
             cursor:"pointer", color:C.muted, padding:4, display:"flex" }}>
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
@@ -6970,7 +7854,7 @@ export default function App() {
   useEffect(() => {
     if (!AUTO_SAVE) return undefined;
     let settled = false;
-    const timer = setTimeout(() => { if (!settled) { settled = true; setBooted(true); } }, 4000);
+    const timer = setTimeout(() => { if (!settled) { settled = true; setBooted(true); } }, DESK ? 60000 : 4000);
     saveRead().then(d => {
       if (settled) return;
       settled = true; clearTimeout(timer);
@@ -6978,7 +7862,7 @@ export default function App() {
       if (restoreRef.current) restoreRef.current(d && Array.isArray(d.events) && d.events.length ? d : null);
       canSave.current = true;
       setBooted(true);
-    }, () => { if (!settled) { settled = true; clearTimeout(timer); setBooted(true); } });
+    }, () => { if (!settled) { settled = true; clearTimeout(timer); setBooted(true); if (DESK) alert("保存してあるデータを読み込めませんでした。\n頒布レジを閉じて、もう一度開いてください。"); } });
     try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {}); } catch (e) { /* 使えなくても続ける */ }
     return () => clearTimeout(timer);
   }, []);
@@ -7210,7 +8094,7 @@ export default function App() {
       return Math.max(0, o.stock - (ci.kind === "item" ? itemUsage[ci.id] : bundleUsage[ci.id]));
     };
     const lines = cart.map(ci => { const left = leftOf(ci); return left === undefined ? ci : { ...ci, left }; });
-    setHistory(p => [...p, { id:txId, cart:lines, total, time, date, eventId:activeEventId }]);
+    setHistory(p => [...p, { id:txId, gid:newGid(), cart:lines, total, time, date, eventId:activeEventId }]);
     setItems(p => p.map(it =>
       it.stock!==null && itemUsage[it.id]
         ? { ...it, stock: Math.max(0, it.stock - itemUsage[it.id]) }
@@ -7265,6 +8149,16 @@ export default function App() {
   const [eventsAddSignal, setEventsAddSignal] = useState(0);
   const appAddEvent = () => setEventsAddSignal(p => p+1);
   const backupRef = useRef(null); backupRef.current = { events, history, greetings, circles };
+  // 受け渡し（PC とつなぐ）・書き出しが、今のデータを読む・合わせた結果を入れる
+  shareStore.get = () => backupRef.current;
+  shareStore.set = st => {
+    const now = backupRef.current;
+    if (st.events === now.events && st.history === now.history && st.greetings === now.greetings && st.circles === now.circles) return;
+    backupRef.current = { events:st.events, history:st.history, greetings:st.greetings, circles:st.circles };
+    setEvents(st.events); setHistory(st.history); setGreetings(st.greetings); setCircles(st.circles);
+    if (!st.events.some(e => e.id === activeEventId)) setActiveEventId(st.events[0].id);
+  };
+  shareStore.show = evId => { setActiveEventId(evId); setActiveTab("sales"); };
   restoreRef.current = d => {
     if (!d) { setHistory([]); return; }
     bumpUid(d);
@@ -7277,7 +8171,7 @@ export default function App() {
   };
   // 変わったら少し待ってから保存する。閉じる・裏に回るときはすぐ保存する
   const saveNowRef = useRef(null);
-  saveNowRef.current = () => { if (canSave.current) saveWrite({ events, history, greetings, circles, activeEventId, _v:1 }).catch(() => {}); };
+  saveNowRef.current = () => canSave.current ? saveWrite({ events, history, greetings, circles, activeEventId, _v:1 }).catch(() => {}) : Promise.resolve();
   useEffect(() => {
     if (!AUTO_SAVE || !booted) return undefined;
     const t = setTimeout(() => saveNowRef.current(), 400);
@@ -7291,15 +8185,24 @@ export default function App() {
     window.addEventListener("pagehide", now);
     return () => { document.removeEventListener("visibilitychange", vis); window.removeEventListener("pagehide", now); };
   }, []);
+  // PC 版: 窓を閉じるときは、保存し終わってから閉じる
+  useEffect(() => {
+    if (!DESK) return undefined;
+    const un = DESK.event.listen("closing", () => saveNowRef.current().then(() => deskCall("close_now")));
+    return () => { un.then(f => f()); };
+  }, []);
   const exportBackup = useCallback(() => {
-    const { events, history, greetings, circles } = backupRef.current;
+    // 目印を付けてから書き出す（この控えから戻した端末とも、あとで受け渡しができるように）
+    const all = withGids(shareStore.get(), backupRef.current.events.map(e => e.id), true); shareStore.set(all);
+    const { events, history, greetings, circles } = all;
     // 先頭に BOM を付けて、どのアプリで開いても日本語が化けないようにする
     const data = "﻿" + JSON.stringify({ events, history, greetings, circles, _v:1 }, null, 2);
+    const file = `doujin-register-backup-${ymdToday()}.json`;
+    if (DESK) { saveTextFile(file, data); return; }
     const blob = new Blob([data], { type:"application/json;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
-    const d = new Date();
-    a.href = url; a.download = `doujin-register-backup-${d.getFullYear()}${String(d.getMonth()+1).padStart(2,"0")}${String(d.getDate()).padStart(2,"0")}.json`;
+    a.href = url; a.download = file;
     a.click(); URL.revokeObjectURL(url);
   }, []);
   // イベントごとのファイル: そのイベントの商品・セット・売上・挨拶リストと、挨拶リストのサークル
@@ -7316,7 +8219,8 @@ export default function App() {
     const names = cur.events.map(e => e.name);
     let name = ev.name || "イベント";
     if (names.includes(name)) { let n = 2; while (names.includes(`${name}（${n}）`)) n++; name = `${name}（${n}）`; }
-    const newEv = { ...ev, id: uid(), name,
+    const twin = !!ev.gid && cur.events.some(e => e.gid === ev.gid);   // 元のイベントがあれば別の物として足す（目印を引き継がない）
+    const newEv = { ...ev, id: uid(), name, ...(twin ? { gid:undefined, sync:undefined } : null),
       items: (ev.items || []).map(it => ({ ...it, id: itemId[it.id] })),
       bundles: (ev.bundles || []).map(b => ({ ...b, id: bundleId[b.id], components: comps(b.components) })),
       registerOrder: (ev.registerOrder || []).map(o => ({ ...o, id: idOf(o.kind, o.id) })) };
@@ -7335,7 +8239,8 @@ export default function App() {
     return newEv;
   }, []);
   const exportEvent = useCallback(evId => {
-    const { events, history, greetings, circles } = backupRef.current;
+    const st = withGids(shareStore.get(), [evId]); shareStore.set(st);
+    const { events, history, greetings, circles } = st;
     const ev = events.find(e => e.id === evId); if (!ev) return;
     const grs = greetings.filter(g => g.eventId === evId);
     const cids = new Set(grs.map(g => g.circleId));
@@ -7360,7 +8265,7 @@ export default function App() {
       const reader = new FileReader();
       reader.onload = re => {
         try {
-          const data = JSON.parse(String(re.target.result).replace(/^﻿/, ""));
+          const data = readFolded(JSON.parse(String(re.target.result).replace(/^﻿/, "")));
           if (data && data.kind === "hanpu-event" && data.event) { importEventData(data); return; }   // イベントのファイルなら、そのイベントを足す
           bumpUid(data);
           if (data.events) setEvents(fixLostSets(data.events));
@@ -7379,6 +8284,7 @@ export default function App() {
   useEffect(() => { try { localStorage.setItem("doujinPOS_actionMode", actionMode); } catch(e) { /* 保存できなくても続ける */ } }, [actionMode]);
   const openGuide = useCallback(() => { if (guideApi.open) guideApi.open(); }, []);
   const openReset = useCallback(() => { if (resetApi.open) resetApi.open(); }, []);
+  const openShare = useCallback(() => { if (shareApi.open) shareApi.open(); }, []);
   const doReset = useCallback(() => {
     setEvents([{ id: 1, name: "新しいイベント", color: "#2a47a0", date: "", appDeadline: "", submitDeadlines: [], items: INIT_ITEMS, bundles: INIT_BUNDLES,
       registerOrder: [...INIT_BUNDLES.map(b=>({kind:"bundle",id:b.id})), ...INIT_ITEMS.map(i=>({kind:"item",id:i.id}))] }]);
@@ -7526,7 +8432,8 @@ export default function App() {
 
       {/* メニュー（開け閉めはメニューの中だけで行い、アプリ全体を描き直さない） */}
       <MemoAppMenu isDark={isDark} setIsDark={setIsDark} actionMode={actionMode} setActionMode={setActionMode} fs={FS}
-        onGuide={openGuide} onExport={exportBackup} onImport={importBackup} onReset={openReset} />
+        onGuide={openGuide} onShare={openShare} onExport={exportBackup} onImport={importBackup} onReset={openReset} />
+      <ShareHost theme={C} fs={FS} />
       <MemoGuideModal theme={C} fs={FS} mode={actionMode} />
       {/* リセット確認（開け閉め・入力は部品の中だけで行い、アプリ全体を描き直さない） */}
       <MemoResetModal onConfirm={doReset} theme={C} fs={FS} />
@@ -7612,7 +8519,7 @@ export default function App() {
                 <div style={{ color:C.text, fontWeight:800, fontSize:fz(15), marginBottom:6, textAlign:"center" }}>外部アプリで開きますか？</div>
                 <div style={{ color:C.muted, fontSize:fz(11), marginBottom:18, textAlign:"center", wordBreak:"break-all" }}>{linkPopup.url}</div>
                 <div style={{ display:"flex", gap:8 }}>
-                  <button onClick={() => { window.open(linkPopup.url, "_blank"); setLinkPopup(null); }}
+                  <button onClick={() => { if (DESK) openUrl(linkPopup.url); else window.open(linkPopup.url, "_blank"); setLinkPopup(null); }}
                     style={{ flex:1, padding:12, background:C.accent, border:"none",
                       borderRadius:12, color:"#fff", cursor:"pointer", fontWeight:800, fontSize:fz(14) }}>
                     開く

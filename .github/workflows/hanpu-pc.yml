@@ -1,0 +1,59 @@
+# 頒布レジの PC 版（Hanpu.exe）を Windows で作り、本物の exe とブラウザの頒布レジをつないで確かめる。
+# できた exe は、下書きの Release に置く（下書きなので、このリポジトリを持っている人にしか見えない）。
+name: hanpu-pc
+on:
+  push:
+    branches: [main]
+    paths: ['hanpu/pc/**', 'hanpu/src/doujin-register.jsx', 'hanpu/tools/link_checks.py', 'hanpu/tools/build_pc.js', '.github/workflows/hanpu-pc.yml', '!**.md']
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: hanpu-pc
+  cancel-in-progress: true
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: hanpu/pc
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: hanpu/pc -> target
+      - run: npm ci --no-audit --no-fund
+      - name: exe を作る
+        run: |
+          npm run build
+          Copy-Item target/release/hanpu.exe Hanpu.exe
+      - name: 単体の確認
+        run: cargo test --release
+      - name: 本物の exe とつないで確かめる
+        id: check
+        continue-on-error: true
+        env:
+          PYTHONUTF8: '1'
+        run: |
+          pip install --quiet playwright pillow
+          python -m playwright install chromium
+          python ../tools/link_checks.py Hanpu.exe shots 2>&1 | Tee-Object -FilePath checks.txt
+          exit $LASTEXITCODE
+      - name: 下書きの Release に置く
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (cd shots 2>/dev/null && powershell -Command "Compress-Archive -Force * ../shots.zip") || true
+          for id in $(gh api "repos/$GITHUB_REPOSITORY/releases" --jq '.[] | select(.draft and .name == "hanpu-pc") | .id'); do gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/$id"; done
+          gh release create "hanpu-pc-$GITHUB_RUN_NUMBER" --draft --title hanpu-pc --notes "${GITHUB_SHA::7} から作った PC 版。確かめの結果: ${{ steps.check.outcome }}" --target "$GITHUB_SHA" Hanpu.exe $(ls checks.txt shots.zip 2>/dev/null)
+      - name: 確かめに通らなければ失敗にする
+        if: steps.check.outcome != 'success'
+        run: exit 1

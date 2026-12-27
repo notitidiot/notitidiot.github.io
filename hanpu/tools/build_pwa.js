@@ -3,6 +3,7 @@
 //   harness: esbuild と react@18.3.1 / react-dom@18.3.1 を npm で入れたフォルダ
 //   アイコン: make_icons.py の出力
 // 出力: index.html（React とアプリを中に入れた1枚）/ manifest.webmanifest / sw.js（オフラインで開けるように）/ アイコン
+//       / scan.js（PC とつなぐときに QR を読む部品。使うときに初めて読み込む）
 //       / guide/（使い方ページ。index.html と画像をそのまま写す。ページの {{SITE_URL}}・{{REPO_URL}} は tools/site.json の値に置き換える）
 const fs = require('fs'), path = require('path'), crypto = require('crypto');
 const [inFile, outDir, H, iconDir, guideSrc] = process.argv.slice(2).map(p => path.resolve(p));
@@ -53,6 +54,10 @@ ${code}
 `;
 fs.writeFileSync(path.join(outDir, 'index.html'), html);
 
+// QR を読む部品（jsQR）。「PC とつなぐ」を使うときだけ読み込むので、アプリの 1 枚には入れない
+fs.writeFileSync(path.join(outDir, 'scan.js'), '/*! jsQR 1.4.0 (c) Cosmo Wolfe, Apache-2.0 https://github.com/cozmo/jsQR */\n'
+  + esbuild.transformSync(R('jsqr/dist/jsQR.js'), { minify: true, legalComments: 'none' }).code);
+
 const manifest = {
   name: '頒布レジ', short_name: '頒布レジ', lang: 'ja',
   start_url: './', scope: './', display: 'standalone',
@@ -89,7 +94,7 @@ if (guideSrc) {
 // オフラインで開けるように、最初に開いたときに全部を端末にしまう。版が変わったら（中身のハッシュ）しまい直す
 const files = ['index.html', 'manifest.webmanifest', ...ICONS, ...PAGES];
 const hash = crypto.createHash('sha1');
-[...files, ...GUIDE_FILES].forEach(f => hash.update(fs.readFileSync(path.join(outDir, f))));
+[...files, 'scan.js', ...GUIDE_FILES].forEach(f => hash.update(fs.readFileSync(path.join(outDir, f))));
 const version = 'hanpu-' + hash.digest('hex').slice(0, 12);
 const sw = `// 頒布レジ: オフラインでも開けるようにする（${version}）
 const VERSION = ${JSON.stringify(version)};
@@ -97,7 +102,7 @@ const FILES = ${JSON.stringify(['./', ...files.map(f => './' + f)])};
 // 扱うのはこのアプリのファイルだけ。同じアドレスの下に別のページやアプリがあっても、読み込みにもしまってある物にもさわらない
 const BASE = new URL('./', location.href).pathname;
 const OWN = new Set(FILES.map(f => new URL(f, location.href).pathname));
-const isOwn = p => OWN.has(p) || p.startsWith(BASE + 'guide/');
+const isOwn = p => OWN.has(p) || p === BASE + 'scan.js' || p.startsWith(BASE + 'guide/');   // scan.js と使い方の画像は、使ったときにしまう
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(VERSION).then(c => c.addAll(FILES.map(f => new Request(f, { cache: 'reload' })))).then(() => self.skipWaiting()));
 });

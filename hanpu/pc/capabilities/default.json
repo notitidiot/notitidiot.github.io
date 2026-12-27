@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "頒布レジの窓がしてよいこと（知らせを受け取るだけ。ファイルや通信は src/main.rs の命令を通す）",
+  "windows": ["main"],
+  "permissions": ["core:event:default"]
+}

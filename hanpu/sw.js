@@ -1,10 +1,10 @@
-// 頒布レジ: オフラインでも開けるようにする（hanpu-4c0141e1d07d）
-const VERSION = "hanpu-4c0141e1d07d";
+// 頒布レジ: オフラインでも開けるようにする（hanpu-03f87697c18c）
+const VERSION = "hanpu-03f87697c18c";
 const FILES = ["./","./index.html","./manifest.webmanifest","./icon-16.png","./icon-32.png","./icon-152.png","./icon-167.png","./icon-180.png","./icon-192.png","./icon-512.png","./icon-maskable-512.png","./guide/index.html"];
 // 扱うのはこのアプリのファイルだけ。同じアドレスの下に別のページやアプリがあっても、読み込みにもしまってある物にもさわらない
 const BASE = new URL('./', location.href).pathname;
 const OWN = new Set(FILES.map(f => new URL(f, location.href).pathname));
-const isOwn = p => OWN.has(p) || p.startsWith(BASE + 'guide/');
+const isOwn = p => OWN.has(p) || p === BASE + 'scan.js' || p.startsWith(BASE + 'guide/');   // scan.js と使い方の画像は、使ったときにしまう
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(VERSION).then(c => c.addAll(FILES.map(f => new Request(f, { cache: 'reload' })))).then(() => self.skipWaiting()));
 });
