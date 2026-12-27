@@ -5,6 +5,7 @@
 | アプリ | アドレス | フォルダ | ブラウザの中で使う名前 |
 | --- | --- | --- | --- |
 | 頒布レジ | https://notitidiot.github.io/hanpu/ | [hanpu/](hanpu/) | Cache `hanpu-…`、IndexedDB `doujin-register`、localStorage `doujinPOS_…` |
+| 資料板 | https://notitidiot.github.io/shiryoban/ | [shiryoban/](shiryoban/) | Cache・IndexedDB・localStorage・ロックとも `shiryoban…` |
 
 いちばん上（https://notitidiot.github.io/）は、頒布レジに移るだけのページです。
 

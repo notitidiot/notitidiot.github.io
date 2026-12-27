@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<!-- 試しに公開しているあいだは検索に出さない。広く配るときに消す -->
+<meta name="robots" content="noindex, nofollow, noarchive, nosnippet">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>資料板</title>
+<meta name="theme-color" content="#141417">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<!-- 時計の帯は iOS に塗らせる。black-translucent（時計の下まで描く）だと iOS 26 以降は帯にぼかしが掛かり、ページからは消せない -->
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="資料板">
+<meta name="format-detection" content="telephone=no">
+<link rel="manifest" href="./manifest.webmanifest">
+<link rel="apple-touch-icon" href="./icons/icon-180.png">
+<link rel="icon" type="image/png" href="./icons/favicon-32.png">
+  <script type="module" crossorigin src="./assets/index-D4_JP8ZB.js"></script>
+  <link rel="stylesheet" crossorigin href="./assets/index-C2sKB-3q.css">
+</head>
+<body>
+<div id="topband" aria-hidden="true"></div>
+<div id="app">
+  <div id="bar"></div>
+  <div id="tabs"></div>
+  <div id="mid">
+    <div id="rail"></div>
+    <div id="opts"></div>
+    <div id="stage">
+    <div id="checker"></div>
+    <canvas id="cv"></canvas>
+    <canvas id="ov"></canvas>
+    <canvas id="gl"></canvas>
+    <canvas id="cv2"></canvas>
+    <div id="splitbar" title="ドラッグで境目を動かす"></div>
+    <div id="panefocus"></div>
+    <div id="list" class="pnl">
+      <div class="pnl-head">
+        <span class="pnl-title">レイヤー</span>
+        <i class="pnl-btn" id="lfloat" title="切り離す / 戻す">□</i>
+        <i class="pnl-btn" id="lclose" title="閉じる">×</i>
+      </div>
+      <div id="lhead"><input id="lsearch" placeholder="検索" title="名前で絞り込む" spellcheck="false"><span id="lcount"></span></div>
+      <div id="lbody"></div>
+      <div id="lfoot"></div>
+      <i class="pnl-grip" id="lgrip" title="大きさを変える"></i>
+      </div>
+    </div>
+  </div>
+</div>
+<div id="menu"></div>
+<textarea id="noteedit" spellcheck="false"></textarea>
+<div id="swatch"></div>
+<div id="toast"></div>
+<input id="file" type="file" accept="image/*,video/*" multiple hidden>
+<input id="openfile" type="file" accept=".rfb,application/json,application/octet-stream" hidden>
+</body>
+</html>
