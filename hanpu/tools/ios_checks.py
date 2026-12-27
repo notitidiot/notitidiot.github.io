@@ -39,7 +39,8 @@ DRIVE = r"""
     await until(() => btn('この画面でつなぐ'), 'この画面でつなぐ'); await nap(700); await say('shot', '1-link');
     btn('この画面でつなぐ').click(); const ms = await until(() => text().includes('PC へ渡す'), 'つながる', 40000); await trace(); await say('ok', 'Safari から PC につながる（' + ms + ' ms）');
     await nap(700); await say('shot', '2-give'); const t0 = performance.now(); btn('渡す').click();
-    await until(() => /売上 \+6件/.test(text()) && text().includes('渡しました'), '渡し終わる'); await say('ok', '売上・画像・サークル帳を渡し終わる（' + Math.round(performance.now() - t0) + ' ms）'); await nap(500); await say('shot', '3-given');
+    // 1 台目は「売上 +6件」。2 台目は同じデータなので、増える物が無く「渡しました」だけになる
+    await until(() => /売上 \+6件|渡しました/.test(text()) && btn('渡す') && btn('渡す').disabled, '渡し終わる'); await say('ok', (/売上 \+6件/.test(text()) ? '売上・画像・サークル帳を' : '同じ売上を') + '渡し終わる（' + Math.round(performance.now() - t0) + ' ms）'); await nap(500); await say('shot', '3-given');
     await press('PC から受け取る'); await nap(300); await say(text().includes('同じ') ? 'ok' : 'ng', '渡したあとは、どちらも「同じ」と出る');
     await press('閉じる'); await nap(300); btn('頒布レジ').click(); await nap(600); await say('shot', '4-menu');
     await press('PC とつなぐ'); const ms2 = await until(() => text().includes('PC へ渡す'), 'もう一度つながる'); await trace(); await say('ok', 'QR なしで、もう一度つながる（' + ms2 + ' ms）');
