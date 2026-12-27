@@ -239,9 +239,20 @@ fn main() {
             app.manage(Store::new(dir));
             let conf = app.config().app.windows.first().ok_or("window")?.clone();
             // 画面はこの exe の中の物だけ。ほかのページには移らない
-            WebviewWindowBuilder::from_config(app.handle(), &conf)?
-                .on_navigation(|u| u.scheme() == "tauri" || u.host_str() == Some("tauri.localhost"))
-                .build()?;
+            #[allow(unused_mut)]
+            let mut w = WebviewWindowBuilder::from_config(app.handle(), &conf)?.on_navigation(|u| u.scheme() == "tauri" || u.host_str() == Some("tauri.localhost"));
+            // 自動テスト用: 画面を外から動かせるようにする（WebView2 の起動の指定）
+            #[cfg(windows)]
+            if let Ok(a) = std::env::var("HANPU_TEST_BROWSER_ARGS") {
+                w = w.additional_browser_args(&a);
+            }
+            let w = w.build()?;
+            // 画面が小さいパソコンでは、はみ出さないように最大化する
+            if let (Ok(Some(m)), Ok(size)) = (w.current_monitor(), w.outer_size()) {
+                if size.width > m.size().width || size.height + 40 > m.size().height {
+                    let _ = w.maximize();
+                }
+            }
             // 自動テスト用: 受け口を開いて、QR の中身をファイルに書く
             if let Some(f) = std::env::var_os("HANPU_TEST_CODE_FILE") {
                 let app = app.handle().clone();

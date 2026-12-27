@@ -25,7 +25,7 @@ class Pc:
         extra = {"HANPU_TEST_SAVE_DIR": home} | ({} if private or not ips else {"HANPU_LINK_TEST_IP": ips[0]})
         if WIN:
             self.dir = os.path.join(os.environ["APPDATA"], "jp.hanpu.desktop"); self.port = free_port()
-            self.p = subprocess.Popen([APP], env={**os.environ, **extra, "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS": f"--remote-debugging-port={self.port}"})
+            self.p = subprocess.Popen([APP], env={**os.environ, **extra, "HANPU_TEST_BROWSER_ARGS": f"--remote-debugging-port={self.port} --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection"})
         else:
             self.dir = os.path.join(home, "jp.hanpu.desktop"); self.port = free_port()
             env = dict(no_proxy, XDG_DATA_HOME=home, XDG_CONFIG_HOME=home + "/cfg", XDG_CACHE_HOME=home + "/cache", TAURI_AUTOMATION="true", TAURI_WEBVIEW_AUTOMATION="true",
@@ -40,7 +40,7 @@ class Pc:
             if why:   # つながらないわけを調べる材料を残す
                 ps = lambda c: subprocess.run(["powershell", "-NoProfile", "-Command", c], capture_output=True, text=True, errors="replace").stdout.strip()
                 print("  アプリ:", self.p.poll(), "/", why); print(ps("Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'hanpu|webview2' } | ForEach-Object { $_.Name + ' ' + $_.CommandLine } | Select-Object -First 4")[:3000])
-                ps("Add-Type -AssemblyName System.Windows.Forms,System.Drawing; $b=[System.Windows.Forms.Screen]::PrimaryScreen.Bounds; $i=New-Object System.Drawing.Bitmap $b.Width,$b.Height; [System.Drawing.Graphics]::FromImage($i).CopyFromScreen(0,0,0,0,$i.Size); $i.Save('" + os.path.join(OUT, "screen.png") + "')")
+                self.screen("screen")
                 raise RuntimeError("PC 版の画面につながらない")
         else:
             for _ in range(100):
@@ -80,6 +80,9 @@ class Pc:
           if (!b) return false; b.click(); return true;""" % (json.dumps(text), json.dumps(exact), VIS))
         await asyncio.sleep(0.5); return ok
     async def text(self): return await self.js("return document.body.innerText")
+    def screen(self, name):
+        """Windows: 画面全体の写し（窓の枠・タスクバーも入る）"""
+        subprocess.run(["powershell", "-NoProfile", "-Command", "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; $b=[System.Windows.Forms.Screen]::PrimaryScreen.Bounds; $i=New-Object System.Drawing.Bitmap $b.Width,$b.Height; [System.Drawing.Graphics]::FromImage($i).CopyFromScreen(0,0,0,0,$i.Size); $i.Save('" + os.path.join(OUT, name + ".png") + "')"], capture_output=True)
     def data(self):
         """保存されたデータ。画像は 1 回だけ書いてあり、中では「@番号」で指しているので、元に戻す"""
         d = json.load(open(os.path.join(self.dir, "data.json"), encoding="utf-8")); long = d["long"]
@@ -159,6 +162,7 @@ G = {}
 async def run(pw, srv, pc, demo, ok, errs, home):
     G["pc"] = pc
     # ── PC: 開いた直後は空。メニューから QR を出す ──
+    if WIN: pc.screen("screen")
     ok("PC: 開くと空の「新しいイベント」から始まる", "新しいイベント" in await pc.text())
     await pc.click("頒布レジ"); await asyncio.sleep(0.4); await pc.shot("pc-1-menu")
     ok("PC: メニューに「iPhone・iPad とつなぐ」がある", await pc.click("iPhone・iPad とつなぐ", exact=False))
@@ -285,6 +289,15 @@ async def run(pw, srv, pc, demo, ok, errs, home):
     ok("PC: バックアップがファイルに保存される（文字化けしない印つき）", raw[:3] == b"\xef\xbb\xbf" and len(json.loads(raw.decode("utf-8-sig"))["history"]) == 8, f)
     await pc.click("売上"); await asyncio.sleep(0.5); await pc.click("CSV出力"); await asyncio.sleep(0.8); f = [x for x in os.listdir(home) if x.endswith(".csv")]
     ok("PC: CSV がファイルに保存される", len(f) == 1 and "取引履歴".encode() in open(os.path.join(home, f[0]), "rb").read(), os.listdir(home))
+    if WIN:   # 窓の動き（2 つ目は開かない・閉じる直前の変更も残る）
+        t0 = time.time(); r = subprocess.run([APP], timeout=20); await asyncio.sleep(0.5)
+        ok("PC: もう一度開いても 2 つ目の窓は出ず、前の窓がそのまま使える", r.returncode == 0 and pc.p.poll() is None and await pc.js("return 1") == 1, [r.returncode, round(time.time() - t0, 1)])
+        await pc.click("イベント"); await asyncio.sleep(0.4); await pc.click("リスト"); await asyncio.sleep(0.4); was = bool(pc.data()["events"][0].get("hiddenInCalendar"))
+        await pc.js("document.querySelector('.reg-toggle').click(); return 1")
+        subprocess.run(["powershell", "-NoProfile", "-Command", f"(Get-Process -Id {pc.p.pid}).CloseMainWindow()"], capture_output=True)
+        try: pc.p.wait(timeout=10); gone = True
+        except Exception: gone = False
+        ok("PC: × で閉じる直前の変更も保存されてから閉じる", gone and bool(pc.data()["events"][0].get("hiddenInCalendar")) != was, [gone, was])
     ok("ブラウザの側でエラーが出ていない", not [x for x in errs if "Warning" not in x], errs[:3])
     await b.close()
 
