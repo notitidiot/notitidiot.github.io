@@ -296,12 +296,22 @@ async def run(pw, srv, pc, demo, ok, errs, home):
     if WIN:   # 窓の動き（2 つ目は開かない・閉じる直前の変更も残る）
         t0 = time.time(); r = subprocess.run([APP], timeout=20); await asyncio.sleep(0.5)
         ok("PC: もう一度開いても 2 つ目の窓は出ず、前の窓がそのまま使える", r.returncode == 0 and pc.p.poll() is None and await pc.js("return 1") == 1, [r.returncode, round(time.time() - t0, 1)])
-        await pc.click("イベント"); await asyncio.sleep(0.4); await pc.click("リスト"); await asyncio.sleep(0.4); was = bool(pc.data()["events"][0].get("hiddenInCalendar"))
-        await pc.js("document.querySelector('.reg-toggle').click(); return 1")
-        subprocess.run(["powershell", "-NoProfile", "-Command", f"(Get-Process -Id {pc.p.pid}).CloseMainWindow()"], capture_output=True)
-        try: pc.p.wait(timeout=10); gone = True
-        except Exception: gone = False
-        ok("PC: × で閉じる直前の変更も保存されてから閉じる", gone and bool(pc.data()["events"][0].get("hiddenInCalendar")) != was, [gone, was])
+    await pc.click("イベント"); await asyncio.sleep(0.4); await pc.click("リスト"); await asyncio.sleep(0.4); was = bool(pc.data()["events"][0].get("hiddenInCalendar"))
+    # Windows は窓の × と同じ合図を送る。Linux は窓を管理する物がいないので、× を押したときに画面へ届く知らせから先を試す
+    await pc.js("const vis = %s; [...document.querySelectorAll('.reg-toggle')].filter(vis).find(b => /カレンダー/.test(b.innerText)).click(); return 1" % VIS)
+    if WIN: subprocess.run(["powershell", "-NoProfile", "-Command", f"(Get-Process -Id {pc.p.pid}).CloseMainWindow()"], capture_output=True)
+    else:
+        try: await pc.js("window.__TAURI__.event.emit('closing'); return 1")
+        except Exception: pass
+    end = time.time() + 10
+    if WIN:
+        while time.time() < end and pc.p.poll() is None: await asyncio.sleep(0.1)
+        gone = pc.p.poll() is not None
+    else:
+        alive = lambda: any(l.split()[1:2] == [APP] for l in os.popen("ps -eo pid,args").read().splitlines())
+        while time.time() < end and alive(): await asyncio.sleep(0.1)
+        gone = not alive()
+    now = bool(pc.data()["events"][0].get("hiddenInCalendar")); ok("PC: × で閉じる直前の変更も保存されてから閉じる", gone and now != was, [gone, was, now])
     ok("ブラウザの側でエラーが出ていない", not [x for x in errs if "Warning" not in x], errs[:3])
     await b.close()
 

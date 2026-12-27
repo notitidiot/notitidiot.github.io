@@ -219,22 +219,6 @@ fn link_send(request: Request<'_>, share: State<'_, Share>) -> Result<(), String
 
 // ── 窓 ──
 
-/// タスクバーと Alt+Tab の絵を、exe に入っているアイコンから付ける（窓を作る部品は、タイトルバーの小さい絵しか付けない）
-#[cfg(windows)]
-fn big_icon(w: &tauri::WebviewWindow) {
-    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{LoadImageW, SendMessageW, ICON_BIG, IMAGE_ICON, LR_DEFAULTCOLOR, WM_SETICON};
-    let Ok(hwnd) = w.hwnd() else { return };
-    let size = (32.0 * w.scale_factor().unwrap_or(1.0)).round() as i32;
-    // 32512 は、exe を作るときに付くアイコンの番号
-    unsafe {
-        let icon = LoadImageW(GetModuleHandleW(std::ptr::null()), 32512 as *const u16, IMAGE_ICON, size, size, LR_DEFAULTCOLOR);
-        if !icon.is_null() {
-            SendMessageW(hwnd.0 as _, WM_SETICON, ICON_BIG as usize, icon as isize);
-        }
-    }
-}
-
 /// 画面の側が保存し終わったので、窓を閉じる
 #[tauri::command]
 fn close_now(app: AppHandle) {
@@ -278,8 +262,6 @@ fn main() {
                 w = w.additional_browser_args(&a);
             }
             let w = w.build()?;
-            #[cfg(windows)]
-            big_icon(&w);
             // 画面が小さいパソコンでは、はみ出さないように最大化する
             if let (Ok(Some(m)), Ok(size)) = (w.current_monitor(), w.outer_size()) {
                 if size.width > m.size().width || size.height + 40 > m.size().height {

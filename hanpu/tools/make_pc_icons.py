@@ -11,7 +11,7 @@ SIZES = [16, 20, 24, 32, 40, 48, 64, 128, 256]   # 20・40 は画面の拡大 12
 
 
 def layer(im):
-    """.ico の中の 1 枚。256 だけ PNG、ほかは BMP の形（PNG にすると、タスクバーで絵が出ず、よくある窓の絵になってしまう）"""
+    """.ico の中の 1 枚。256 だけ PNG、ほかは BMP の形"""
     if im.width == 256:
         b = io.BytesIO(); im.save(b, "PNG"); return b.getvalue()
     S = im.width; r, g, b, a = im.split(); from PIL import Image
