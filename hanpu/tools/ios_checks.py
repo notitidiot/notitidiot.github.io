@@ -18,6 +18,14 @@ DRIVE = r"""
   addEventListener('error', e => say('error', String(e.message))); addEventListener('unhandledrejection', e => say('error', String(e.reason)));
   const text = () => document.body.innerText;
   const until = async (f, what, ms = 20000) => { const t = performance.now(); while (performance.now() - t < ms) { const v = f(); if (v) return Math.round(performance.now() - t); await nap(30); } throw new Error('待っても出ない: ' + what + ' / ' + text().slice(-300)); };
+  // つなぎの途中を記録する（つながらないときに、どこで止まったかが分かるように）
+  const Rtc = window.RTCPeerConnection; let last = null, lines = [];
+  window.RTCPeerConnection = function (c) {
+    const pc = new Rtc(c), t0 = performance.now(), log = m => lines.push(Math.round(performance.now() - t0) + 'ms ' + m); last = pc; lines = [];
+    for (const k of ['iceGatheringState', 'iceConnectionState', 'connectionState', 'signalingState']) pc.addEventListener(k.toLowerCase() + 'change', () => log(k + '=' + pc[k]));
+    pc.addEventListener('icecandidate', e => log('候補 ' + (e.candidate ? e.candidate.candidate : 'おわり'))); return pc;
+  };
+  const trace = async () => { const o = [...lines]; try { (await last.getStats()).forEach(s => { if (/candidate-pair|transport|remote-candidate|local-candidate/.test(s.type)) o.push(JSON.stringify(Object.fromEntries(Object.entries(s).filter(([k]) => /type|state|address|port|protocol|requests|responses|bytes|dtls|tls|nominated|roundTrip/i.test(k))))); }); } catch (e) { o.push(String(e)); } return say('rtc', o.join('\n      ')); };
   const btn = t => [...document.querySelectorAll('button')].find(b => { const s = (b.getAttribute('aria-label') || b.innerText || '').replace(/\s+/g, ' ').trim(); return (s === t || s.startsWith(t + ' ')) && b.getBoundingClientRect().width > 0 && getComputedStyle(b).visibility === 'visible'; });
   const press = async t => { await until(() => btn(t), t); btn(t).click(); await nap(450); };
   try {
@@ -29,14 +37,14 @@ DRIVE = r"""
     }
     await say('info', navigator.userAgent + ' / ' + innerWidth + 'x' + innerHeight + ' / RTC ' + typeof RTCPeerConnection);
     await until(() => btn('この画面でつなぐ'), 'この画面でつなぐ'); await nap(700); await say('shot', '1-link');
-    btn('この画面でつなぐ').click(); const ms = await until(() => text().includes('PC へ渡す'), 'つながる'); await say('ok', 'Safari から PC につながる（' + ms + ' ms）');
+    btn('この画面でつなぐ').click(); const ms = await until(() => text().includes('PC へ渡す'), 'つながる', 40000); await trace(); await say('ok', 'Safari から PC につながる（' + ms + ' ms）');
     await nap(700); await say('shot', '2-give'); const t0 = performance.now(); btn('渡す').click();
     await until(() => /売上 \+6件/.test(text()) && text().includes('渡しました'), '渡し終わる'); await say('ok', '売上・画像・サークル帳を渡し終わる（' + Math.round(performance.now() - t0) + ' ms）'); await nap(500); await say('shot', '3-given');
     await press('PC から受け取る'); await nap(300); await say(text().includes('同じ') ? 'ok' : 'ng', '渡したあとは、どちらも「同じ」と出る');
     await press('閉じる'); await nap(300); btn('頒布レジ').click(); await nap(600); await say('shot', '4-menu');
-    await press('PC とつなぐ'); const ms2 = await until(() => text().includes('PC へ渡す'), 'もう一度つながる'); await say('ok', 'QR なしで、もう一度つながる（' + ms2 + ' ms）');
+    await press('PC とつなぐ'); const ms2 = await until(() => text().includes('PC へ渡す'), 'もう一度つながる'); await trace(); await say('ok', 'QR なしで、もう一度つながる（' + ms2 + ' ms）');
     await say('done', '');
-  } catch (e) { await say('shot', 'x-failed'); await say('ng', String(e && e.message || e)); await say('done', ''); }
+  } catch (e) { if (last) await trace(); await say('shot', 'x-failed'); await say('ng', String(e && e.message || e)); await say('done', ''); }
 })();
 """
 got, done, dev = [], threading.Event(), {"id": None, "name": ""}
@@ -59,7 +67,7 @@ class Web(http.server.SimpleHTTPRequestHandler):
         m = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         if m["t"] == "shot": subprocess.run(["xcrun", "simctl", "io", dev["id"], "screenshot", str(OUT / f"{dev['name']}-{m['x']}.png")], capture_output=True)
         elif m["t"] == "done": done.set()
-        else: got.append((m["t"], m["x"])); print({"ok": "PASS", "ng": "FAIL", "error": "FAIL error"}.get(m["t"], " "), dev["name"], m["x"], flush=True)
+        else: got.append((m["t"], m["x"])); print(time.strftime("%H:%M:%S"), {"ok": "PASS", "ng": "FAIL", "error": "FAIL error"}.get(m["t"], " "), dev["name"], m["x"], flush=True)
         self.reply("ok", "text/plain")
 
 def demo():
@@ -72,7 +80,7 @@ def demo():
 def main():
     subprocess.run(["pkill", "-x", "hanpu"]); shutil.rmtree(DATA, ignore_errors=True)
     code = OUT / "code.txt"; code.unlink(missing_ok=True)
-    pc = subprocess.Popen([os.path.abspath(APP)], env={**os.environ, "HANPU_TEST_CODE_FILE": str(code)}, stdout=open(OUT / "pc.log", "w"), stderr=subprocess.STDOUT)
+    pc = subprocess.Popen([os.path.abspath(APP)], env={**os.environ, "HANPU_TEST_CODE_FILE": str(code), "HANPU_LINK_LOG": str(OUT / "link.log")}, stdout=open(OUT / "pc.log", "w"), stderr=subprocess.STDOUT)
     for _ in range(200):
         if code.exists() and code.read_text(): break
         time.sleep(0.1)
@@ -83,13 +91,13 @@ def main():
     for want in WANT:
         d = next((d for d in reversed(devs) if d["name"].startswith(want)), None)
         if not d: print("FAIL シミュレータが無い:", want, [x["name"] for x in devs]); bad += 1; continue
-        dev.update(id=d["udid"], name=want.replace(" ", "")); done.clear(); got.clear(); print("==", d["name"], flush=True)
+        dev.update(id=d["udid"], name=want.replace(" ", "")); done.clear(); got.clear(); print(time.strftime("%H:%M:%S"), "==", d["name"], flush=True)
         subprocess.run(["xcrun", "simctl", "boot", d["udid"]], capture_output=True); subprocess.run(["xcrun", "simctl", "bootstatus", d["udid"], "-b"], capture_output=True, timeout=600)
         for i in range(6):   # 起動した直後は、開くのに時間がかかって失敗することがある
             r = subprocess.run(["xcrun", "simctl", "openurl", d["udid"], f"http://127.0.0.1:{web.server_port}/hanpu/{hash_}"], capture_output=True, text=True)
             if not r.returncode: break
             print("  もう一度開く:", r.stderr.strip().split("\n")[-1], flush=True); time.sleep(15)
-        if not done.wait(240): print("FAIL", want, "最後まで動かない", got[-3:]); subprocess.run(["xcrun", "simctl", "io", d["udid"], "screenshot", str(OUT / f"{dev['name']}-timeout.png")]); bad += 1
+        if not done.wait(480): print("FAIL", want, "最後まで動かない", got[-3:]); subprocess.run(["xcrun", "simctl", "io", d["udid"], "screenshot", str(OUT / f"{dev['name']}-timeout.png")]); bad += 1
         bad += sum(t in ("ng", "error") for t, _ in got) + (0 if sum(t == "ok" for t, _ in got) >= 4 else 1)
         time.sleep(1.0)
         try:

@@ -7041,7 +7041,7 @@ const readFolded = d => d && d.body && Array.isArray(d.long) ? unfoldImages(d) :
 const LINK_VER = 1;
 const lsGet = k => { try { return localStorage.getItem(k); } catch (e) { return null; } };
 const lsSet = (k, v) => { try { if (v == null) localStorage.removeItem(k); else localStorage.setItem(k, v); } catch (e) { /* 保存できなくても続ける */ } };
-const DEV_KEY = "doujinPOS_dev", PC_KEY = "doujinPOS_pc", PC_SHOW_KEY = "doujinPOS_pcLink", LINKED_KEY = "doujinPOS_linked";
+const DEV_KEY = "doujinPOS_dev", PC_KEY = "doujinPOS_pc", PC_SHOW_KEY = "doujinPOS_pcLink";
 let devId = null;
 const deviceId = () => { if (!devId) { devId = lsGet(DEV_KEY); if (!devId) lsSet(DEV_KEY, devId = newGid()); } return devId; };
 // 今のデータの出し入れ（App が入れる）
@@ -7460,7 +7460,7 @@ function DeskShare() {
   const start = (cmd = "link_start") => deskCall(cmd).then(i => { nameRef.current = i.name || "PC"; setInfo(i); }, e => setInfo({ err:String(e) }));
   useEffect(() => {
     const m = conn.current, refresh = () => setClients([...m.values()].filter(c => c.name).map(c => ({ id:c.id, name:c.name })));
-    const note = { get name() { return nameRef.current; }, changed:() => { lsSet(LINKED_KEY, "1"); setShowQr(false); refresh(); },
+    const note = { get name() { return nameRef.current; }, changed:() => { setShowQr(false); refresh(); },
       log: x => { const d = new Date(); setLog(p => [{ ...x, at:`${d.getHours()}:${String(d.getMinutes()).padStart(2, "0")}`, key:Math.random() }, ...p].slice(0, 30)); setOpen(true); } };
     const reply = (id, o) => deskCall("link_send", new TextEncoder().encode(JSON.stringify(o)), { headers:{ client:String(id) } });
     const un = DESK.event.listen("link", ({ payload:{ kind, client, msg } }) => {
@@ -7475,7 +7475,7 @@ function DeskShare() {
         }).catch(() => {});
       }
     });
-    if (lsGet(LINKED_KEY) === "1") start();   // 一度つないだことがあれば、開いたときから待つ（iPhone から QR なしでつながるように）
+    un.then(() => deskCall("link_resume")).then(i => { if (i) { nameRef.current = i.name || "PC"; setInfo(i); } }, () => {});   // 一度つないだことがあれば、開いたときから待つ（iPhone から QR なしでつながるように）
     shareApi.open = () => { setOpen(true); start(); };
     return () => { shareApi.open = null; un.then(f => f()); };
   }, []);

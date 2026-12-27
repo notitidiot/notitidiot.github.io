@@ -1,5 +1,5 @@
-// 頒布レジ: オフラインでも開けるようにする（hanpu-ebff76be8bdc）
-const VERSION = "hanpu-ebff76be8bdc";
+// 頒布レジ: オフラインでも開けるようにする（hanpu-b9cb2183926d）
+const VERSION = "hanpu-b9cb2183926d";
 const FILES = ["./","./index.html","./manifest.webmanifest","./icon-16.png","./icon-32.png","./icon-152.png","./icon-167.png","./icon-180.png","./icon-192.png","./icon-512.png","./icon-maskable-512.png","./guide/index.html"];
 // 扱うのはこのアプリのファイルだけ。同じアドレスの下に別のページやアプリがあっても、読み込みにもしまってある物にもさわらない
 const BASE = new URL('./', location.href).pathname;

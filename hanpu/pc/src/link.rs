@@ -11,12 +11,12 @@
 //! 一つの知らせは [長さ 4 バイト][中身]。中身が大きいので 16KB ずつに分けて流し、受けた側でつなぎ直す。
 
 use std::collections::{HashMap, VecDeque};
-use std::io;
+use std::io::{self, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
@@ -47,43 +47,68 @@ pub struct Identity {
     /// 前の 6 バイトが名前（ufrag）、残りの 18 バイトが合言葉（pwd）
     secret: [u8; 24],
     cert: DtlsCert,
+    /// 前に使った番号（ポート）。QR を読んだ iPhone が覚えているので、次も同じ番号にする
+    port: Option<u16>,
+    /// 一度でもつながったか（つながっていれば、次からは開いたときから待つ）
+    pub paired: bool,
 }
 
 impl Identity {
     pub fn load_or_create(path: &Path) -> Result<Identity, String> {
-        if let Some(id) = std::fs::read_to_string(path).ok().and_then(|t| Identity::parse(&t)) {
-            return Ok(id);
+        match Identity::load(path) {
+            Some(id) => Ok(id),
+            None => Identity::create(path, None),
         }
-        let mut secret = [0u8; 24];
-        getrandom::getrandom(&mut secret).map_err(|e| e.to_string())?;
-        let cert = provider().dtls_provider.generate_certificate().ok_or("証明書を作れない")?;
-        let id = Identity { secret, cert };
-        if let Some(d) = path.parent() {
-            std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
-        }
-        let tmp = path.with_extension("tmp");
-        std::fs::write(&tmp, id.text()).map_err(|e| e.to_string())?;
-        std::fs::rename(&tmp, path).map_err(|e| e.to_string())?;
-        Ok(id)
     }
 
-    fn text(&self) -> String {
-        serde_json::json!({
-            "v": 1,
-            "secret": STANDARD.encode(self.secret),
-            "cert": STANDARD.encode(&self.cert.certificate),
-            "key": STANDARD.encode(&self.cert.private_key),
-        })
-        .to_string()
-    }
-
-    fn parse(text: &str) -> Option<Identity> {
-        let v: serde_json::Value = serde_json::from_str(text).ok()?;
+    pub fn load(path: &Path) -> Option<Identity> {
+        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
         let get = |k: &str| STANDARD.decode(v[k].as_str()?).ok();
         Some(Identity {
             secret: get("secret")?.try_into().ok()?,
             cert: DtlsCert { certificate: get("cert")?, private_key: get("key")? },
+            port: v["port"].as_u64().and_then(|p| p.try_into().ok()),
+            paired: v["paired"] == true,
         })
+    }
+
+    /// 合言葉と証明書を新しく作る（前に QR を読んだ端末は、つながらなくなる）
+    pub fn renew(path: &Path) -> Result<Identity, String> {
+        Identity::create(path, Identity::load(path).and_then(|id| id.port))
+    }
+
+    fn create(path: &Path, port: Option<u16>) -> Result<Identity, String> {
+        let mut secret = [0u8; 24];
+        getrandom::getrandom(&mut secret).map_err(|e| e.to_string())?;
+        let cert = provider().dtls_provider.generate_certificate().ok_or("証明書を作れない")?;
+        let id = Identity { secret, cert, port, paired: false };
+        id.save(path).map_err(|e| e.to_string())?;
+        Ok(id)
+    }
+
+    fn save(&self, path: &Path) -> io::Result<()> {
+        if let Some(d) = path.parent() {
+            std::fs::create_dir_all(d)?;
+        }
+        let v = serde_json::json!({
+            "v": 1,
+            "secret": STANDARD.encode(self.secret),
+            "cert": STANDARD.encode(&self.cert.certificate),
+            "key": STANDARD.encode(&self.cert.private_key),
+            "port": self.port,
+            "paired": self.paired,
+        });
+        let tmp = path.with_extension("tmp");
+        std::fs::write(&tmp, v.to_string())?;
+        std::fs::rename(&tmp, path)
+    }
+
+    /// つながった印を残す
+    pub fn set_paired(path: &Path) {
+        if let Some(mut id) = Identity::load(path).filter(|id| !id.paired) {
+            id.paired = true;
+            let _ = id.save(path);
+        }
     }
 
     fn creds(&self) -> IceCreds {
@@ -133,6 +158,17 @@ fn test_ip(ip: Ipv4Addr) -> bool {
     std::env::var("HANPU_LINK_TEST_IP").is_ok_and(|s| s == ip.to_string())
 }
 
+/// つながらないときに調べるための記録。環境変数 HANPU_LINK_LOG に書き出す先があるときだけ残す
+fn note(msg: impl FnOnce() -> String) {
+    static OUT: OnceLock<Option<(Mutex<std::fs::File>, Instant)>> = OnceLock::new();
+    let out = OUT.get_or_init(|| std::env::var_os("HANPU_LINK_LOG").and_then(|p| std::fs::File::create(p).ok()).map(|f| (Mutex::new(f), Instant::now())));
+    if let Some((f, t)) = out {
+        if let Ok(mut f) = f.lock() {
+            let _ = writeln!(f, "{:>9.3} {}", t.elapsed().as_secs_f64(), msg());
+        }
+    }
+}
+
 pub enum Ev {
     /// つながった
     Open(u64),
@@ -155,20 +191,30 @@ pub struct Link {
 }
 
 impl Link {
-    pub fn start(id: Identity, on: impl FnMut(Ev) + Send + 'static) -> Result<Link, String> {
+    /// path: 合言葉などを書いてあるファイル（使った番号を書き足す）
+    pub fn start(mut id: Identity, path: &Path, on: impl FnMut(Ev) + Send + 'static) -> Result<Link, String> {
         let ips = home_ips();
         if ips.is_empty() {
             return Err("network".into());
         }
+        let open = |port: u16| ips.iter().map(|ip| UdpSocket::bind((*ip, port))).collect::<io::Result<Vec<_>>>().ok().map(|s| (port, s));
+        // 前と同じ番号を先に試す。閉じたばかりの自分がまだ持っていることがあるので、少し待って繰り返す
         let mut found = None;
-        for port in PORT_FIRST..PORT_FIRST + PORT_TRIES {
-            let s: io::Result<Vec<_>> = ips.iter().map(|ip| UdpSocket::bind((*ip, port))).collect();
-            if let Ok(s) = s {
-                found = Some((port, s));
-                break;
+        if let Some(port) = id.port {
+            for _ in 0..15 {
+                found = open(port);
+                if found.is_some() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
             }
         }
-        let (port, socks) = found.ok_or("port")?;
+        let (port, socks) = found.or_else(|| (PORT_FIRST..PORT_FIRST + PORT_TRIES).find_map(open)).ok_or("port")?;
+        note(|| format!("listening on {ips:?} port {port}"));
+        if id.port != Some(port) {
+            id.port = Some(port);
+            let _ = id.save(path);
+        }
         let (tx, rx) = channel();
         let mut hub = Hub { id: id.clone(), port, socks: HashMap::new(), tx: tx.clone(), clients: Vec::new(), next: 0, on: Box::new(on) };
         for s in socks {
@@ -324,6 +370,7 @@ impl Hub {
                 }
             }
             Cmd::Packet { local, from, data } => {
+                note(|| format!("in {from} -> {local} {} bytes, first {}, clients {}", data.len(), data.first().copied().unwrap_or(0), self.clients.len()));
                 let Ok(contents) = data.as_slice().try_into() else { return true };
                 let input = Input::Receive(Instant::now(), Receive { proto: Protocol::Udp, source: from, destination: local, contents });
                 if let Some(i) = self.clients.iter().position(|c| c.rtc.accepts(&input)) {
@@ -332,6 +379,7 @@ impl Hub {
                     }
                     self.pump(i); // 一つ受けるたびに処理し終える（ためて渡すと、中の受け箱があふれる）
                 } else if let Some(peer) = self.greeting(&data) {
+                    note(|| format!("new peer {peer}"));
                     if let Some(mut c) = self.welcome(peer, local) {
                         if c.rtc.accepts(&input) && c.rtc.handle_input(input).is_ok() {
                             self.clients.push(c);
@@ -408,7 +456,12 @@ impl Hub {
                         let _ = s.s.send_to(&t.contents, t.destination);
                     }
                 }
-                Ok(Output::Event(e)) => match e {
+                Ok(Output::Event(e)) => match {
+                    if !matches!(e, Event::ChannelData(_)) {
+                        note(|| format!("client {} {e:?}", c.id));
+                    }
+                    e
+                } {
                     Event::ChannelOpen(id, _) if id == c.cid => {
                         c.open = true;
                         if let Some(mut ch) = c.rtc.channel(id) {
@@ -446,7 +499,8 @@ impl Hub {
                     }
                     break t;
                 }
-                Err(_) => {
+                Err(e) => {
+                    note(|| format!("client {} error {e:?}", c.id));
                     c.rtc.disconnect();
                     break Instant::now();
                 }
@@ -513,14 +567,20 @@ mod tests {
         let v = URL_SAFE_NO_PAD.decode(&code).unwrap();
         assert_eq!(v.len(), 1 + 24 + 32 + 2 + 8);
         assert_eq!((v[0], &v[25..57], &v[57..]), (1, &a.fingerprint()[..], &[190, 150, 192, 168, 1, 23, 10, 0, 0, 5][..]));
-        std::fs::remove_file(&f).unwrap();
-        // 作り直すと、別の合言葉・別の証明書になる
-        let c = Identity::load_or_create(&f).unwrap();
-        assert_ne!(c.secret, a.secret);
-        assert_ne!(c.fingerprint(), a.fingerprint());
+        // 使った番号と、つながった印が残る
+        let mut c = b.clone();
+        c.port = Some(48795);
+        c.save(&f).unwrap();
+        Identity::set_paired(&f);
+        let d = Identity::load(&f).unwrap();
+        assert!(d.paired && d.port == Some(48795) && d.secret == a.secret);
+        // 作り直すと、別の合言葉・別の証明書になり、印は消える。番号は同じ
+        let e = Identity::renew(&f).unwrap();
+        assert!(e.secret != a.secret && e.fingerprint() != a.fingerprint() && !e.paired && e.port == Some(48795));
+        assert!(Identity::load(&f).unwrap().secret == e.secret);
         // 壊れたファイルなら作り直す
         std::fs::write(&f, "{").unwrap();
-        assert_ne!(Identity::load_or_create(&f).unwrap().secret, c.secret);
+        assert!(Identity::load(&f).is_none() && Identity::load_or_create(&f).unwrap().secret != e.secret);
         std::fs::remove_file(&f).unwrap();
     }
 }

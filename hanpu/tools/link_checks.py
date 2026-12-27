@@ -269,6 +269,7 @@ async def run(pw, srv, pc, demo, ok, errs, home):
     ok("PC を閉じると、iPhone に「つながりません」と出る", True)
     pc = G["pc"] = await Pc(home).open(pw); d = pc.data()
     ok("PC: 開き直してもデータが残っている", len(d["history"]) == 8 and "¥" in await pc.text())
+    if WIN: pc.screen("screen2")
     await asyncio.sleep(1.0); await click_text(ph, "つなぎ直す"); await pwait("PC へ渡す")
     ok("PC を開き直したあと、「つなぎ直す」で QR なしでつながる（PC の側は何も押さなくてよい）", True)
 
@@ -276,11 +277,14 @@ async def run(pw, srv, pc, demo, ok, errs, home):
     await pc.click("頒布レジ"); await pc.click("iPhone・iPad とつなぐ", exact=False); await asyncio.sleep(0.8); await pc.click("QR を作り直す"); await asyncio.sleep(1.0)
     new = (await pc.js("return await window.__TAURI__.core.invoke('link_start')"))["code"]
     await pwait("PC につながりません", 30000); await click_text(ph, "つなぎ直す"); await ph.wait_for_timeout(1000); await pwait("PC につながりません", 20000)
-    ok("QR を作り直すと、前の QR ではつながらない", new != code)
+    parts = lambda c: (lambda b: (b[1:57], b[57] << 8 | b[58]))(base64.urlsafe_b64decode(c.split("#pc=")[1] + "=="))
+    ok("QR を作り直すと、前の QR ではつながらない（番号は同じまま）", parts(new)[0] != parts(code)[0] and parts(new)[1] == parts(code)[1], [parts(new)[1], parts(code)[1]])
     await ph.goto(srv.url + new[new.index("#"):]); await ph.reload(); await ph.wait_for_timeout(1500); t = await text(ph); await pshot("phone-9-link")
     ok("カメラのアプリから開いたときは、ホーム画面のアプリで読むように知らせる", "この画面でつなぐ" in t, t[-200:])
     ok("アドレスに合言葉が残らない", "#pc=" not in await E("() => location.href"))
     await click_text(ph, "この画面でつなぐ"); await pwait("PC へ渡す"); ok("その画面のままでもつながる", True)
+    pc.kill(); await pwait("PC につながりません", 30000); pc = G["pc"] = await Pc(home).open(pw); await asyncio.sleep(1.0); await click_text(ph, "つなぎ直す"); await pwait("PC へ渡す")
+    ok("作り直したあとも、PC を開き直せば QR なしでつながる", True)
 
     # ── 書き出し・外のページ ──
     await pc.click("閉じる"); await pc.click("頒布レジ"); await pc.click("バックアップ データ", exact=False); await asyncio.sleep(1.2)

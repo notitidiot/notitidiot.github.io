@@ -144,12 +144,20 @@ fn link_info(link: &Link) -> Result<LinkInfo, String> {
     Ok(LinkInfo { name: pc_name(), svg, code })
 }
 
+fn link_file(app: &AppHandle) -> Result<std::path::PathBuf, String> {
+    Ok(app.path().app_data_dir().map_err(text)?.join("link.json"))
+}
+
 fn link_open(app: &AppHandle) -> Result<Link, String> {
-    let id = Identity::load_or_create(&app.path().app_data_dir().map_err(text)?.join("link.json"))?;
-    let a = app.clone();
-    Link::start(id, move |e| {
+    let file = link_file(app)?;
+    let id = Identity::load_or_create(&file)?;
+    let (a, path) = (app.clone(), file.clone());
+    Link::start(id, &path, move |e| {
         let ev = match e {
-            Ev::Open(client) => LinkEvent { kind: "open", client, msg: 0 },
+            Ev::Open(client) => {
+                Identity::set_paired(&file);
+                LinkEvent { kind: "open", client, msg: 0 }
+            }
             Ev::Close(client) => LinkEvent { kind: "close", client, msg: 0 },
             Ev::Msg(client, data) => {
                 let s = a.state::<Share>();
@@ -174,15 +182,22 @@ fn link_start(app: AppHandle, share: State<'_, Share>) -> Result<LinkInfo, Strin
     link_info(l.as_ref().ok_or("link")?)
 }
 
+/// 前に一度でもつないだことがあれば、受け口を開く（iPhone から QR なしでつながるように、アプリを開いたときに呼ぶ）
+#[tauri::command(async)]
+fn link_resume(app: AppHandle, share: State<'_, Share>) -> Result<Option<LinkInfo>, String> {
+    if Identity::load(&link_file(&app)?).is_some_and(|id| id.paired) {
+        link_start(app, share).map(Some)
+    } else {
+        Ok(None)
+    }
+}
+
 /// 合言葉と証明書を作り直す（今までに QR を読んだ端末は、つながらなくなる）
 #[tauri::command(async)]
 fn link_reset(app: AppHandle, share: State<'_, Share>) -> Result<LinkInfo, String> {
     let mut l = share.link.lock().map_err(text)?;
     *l = None;
-    let f = app.path().app_data_dir().map_err(text)?.join("link.json");
-    if f.exists() {
-        std::fs::remove_file(&f).map_err(text)?;
-    }
+    Identity::renew(&link_file(&app)?)?;
     *l = Some(link_open(&app)?);
     link_info(l.as_ref().ok_or("link")?)
 }
@@ -203,6 +218,22 @@ fn link_send(request: Request<'_>, share: State<'_, Share>) -> Result<(), String
 }
 
 // ── 窓 ──
+
+/// タスクバーと Alt+Tab の絵を、exe に入っているアイコンから付ける（窓を作る部品は、タイトルバーの小さい絵しか付けない）
+#[cfg(windows)]
+fn big_icon(w: &tauri::WebviewWindow) {
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{LoadImageW, SendMessageW, ICON_BIG, IMAGE_ICON, LR_DEFAULTCOLOR, WM_SETICON};
+    let Ok(hwnd) = w.hwnd() else { return };
+    let size = (32.0 * w.scale_factor().unwrap_or(1.0)).round() as i32;
+    // 32512 は、exe を作るときに付くアイコンの番号
+    unsafe {
+        let icon = LoadImageW(GetModuleHandleW(std::ptr::null()), 32512 as *const u16, IMAGE_ICON, size, size, LR_DEFAULTCOLOR);
+        if !icon.is_null() {
+            SendMessageW(hwnd.0 as _, WM_SETICON, ICON_BIG as usize, icon as isize);
+        }
+    }
+}
 
 /// 画面の側が保存し終わったので、窓を閉じる
 #[tauri::command]
@@ -232,7 +263,7 @@ fn main() {
         .plugin(tauri_plugin_opener::init())
         .manage(Share::default())
         .manage(Closing::default())
-        .invoke_handler(tauri::generate_handler![data_read, data_write, data_keep, save_file, open_url, link_start, link_reset, link_take, link_send, close_now])
+        .invoke_handler(tauri::generate_handler![data_read, data_write, data_keep, save_file, open_url, link_start, link_resume, link_reset, link_take, link_send, close_now])
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;
@@ -247,6 +278,8 @@ fn main() {
                 w = w.additional_browser_args(&a);
             }
             let w = w.build()?;
+            #[cfg(windows)]
+            big_icon(&w);
             // 画面が小さいパソコンでは、はみ出さないように最大化する
             if let (Ok(Some(m)), Ok(size)) = (w.current_monitor(), w.outer_size()) {
                 if size.width > m.size().width || size.height + 40 > m.size().height {
