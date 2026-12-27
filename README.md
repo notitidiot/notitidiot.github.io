@@ -22,11 +22,11 @@ https://notitidiot.github.io/
 ## 作り方
 
 - `src/doujin-register.jsx` … アプリ本体
-- `src/guide/` … 使い方ページと画像（`docs/guide/` に写す）
-- `docs/` … 公開しているファイル（GitHub Pages で main ブランチの docs/ を公開）
+- `src/guide/` … 使い方ページと画像（`guide/` に写す）
+- `index.html`・`manifest.webmanifest`・`sw.js`・`icon-*.png`・`guide/` … 公開しているファイル（`tools/build.sh` で作る。GitHub Pages で main ブランチのいちばん上を公開）
 - `tools/site.json` … 公開先の URL とリポジトリ。使い方ページのアドレス・問い合わせ先と、動作チェックの置き場所はここから決まる
-- `tools/build.sh` … `docs/` を作り直す（アイコンも含む）
-- `tools/pwa_checks.py docs 390x844 /` … ブラウザで開いて、アイコン・オフライン・自動保存・空で始まること・使い方ページを確かめる
+- `tools/build.sh` … 公開するファイルを作り直す（アイコンも含む）
+- `tools/pwa_checks.py . 390x844 /` … ブラウザで開いて、アイコン・オフライン・自動保存・空で始まること・使い方ページを確かめる
 - `tools/app_checks.py 390x844` … 確かめ用のデータを入れてから、会計・売上・商品・イベント・挨拶・バックアップなど、ひと通りの操作を確かめる（iPad は 820x1180・1180x820）
 - `tools/event_checks.py 390x844` … 日付を消すボタン・カレンダーに追加・イベントごとの書き出しと読み込み・バックアップの文字化け・画面のいちばん上の色などを確かめる（iPad は 1180x820、パソコンは 1440x900）
 - `tools/guide_checks.py 390x844` … 使い方ページの項目の切り替え・前へ／次へ・画像・はみ出しなどを確かめる（iPad Pro は 1024x1366・1366x1024、パソコンは 1440x900）

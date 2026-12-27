@@ -1,4 +1,4 @@
-# 使い方ページ（docs/guide/）の確かめ: 項目の切り替え・前へ／次へ・戻る・直接のリンク・画像・はみ出し・ダークモード・アプリを開く
+# 使い方ページ（guide/）の確かめ: 項目の切り替え・前へ／次へ・戻る・直接のリンク・画像・はみ出し・ダークモード・アプリを開く
 # 使い方: guide_checks.py [WxH]   例: 390x844（iPhone）・1024x1366 と 1366x1024（iPad Pro）・1440x900（パソコン）
 import asyncio, sys, json, re
 from playwright.async_api import async_playwright

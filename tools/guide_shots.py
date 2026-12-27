@@ -1,4 +1,4 @@
-# 使い方ページの画像を撮る: docs/（公開版）を開き、説明用のデータを入れて、iPhone と iPad Pro の画面を撮る
+# 使い方ページの画像を撮る: 公開版を開き、説明用のデータを入れて、iPhone と iPad Pro の画面を撮る
 # 使い方: python3 tools/guide_shots.py   → src/guide/img/*.webp
 import asyncio, os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))

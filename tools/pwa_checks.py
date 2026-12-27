@@ -1,5 +1,5 @@
 # ホーム画面に追加して使う版（PWA）: マニフェスト・アイコン・オフラインで開ける・自動保存・番号が重ならない・使い方ページ
-# 使い方: pwa_checks.py <dist フォルダ> [WxH] [置き場所のパス 例: / や /hanpu/]
+# 使い方: pwa_checks.py <公開するファイルのフォルダ（リポジトリのいちばん上）> [WxH] [置き場所のパス 例: / や /hanpu/]
 import asyncio, sys, json, subprocess, time, socket, os, re
 from playwright.async_api import async_playwright
 DIST = sys.argv[1]
@@ -69,6 +69,24 @@ async def run():
             await pg.goto(URL + "guide/"); await pg.wait_for_timeout(300)
             ok("usage page shows the usage page, not the app", await E(is_guide), await E("() => document.title"))
             await pg.goto(URL); ok("app opens again after the usage page", await ready() and await E(is_app))
+            # 同じアドレスの下にある別のページには手を出さない（読み込みも、しまってある物も）
+            imgs = await E("() => caches.keys().then(ks => caches.open(ks[0]).then(c => c.keys())).then(rs => rs.map(r => new URL(r.url).pathname).filter(p => p.includes('/guide/img/')).length)")
+            ok("images on the usage page are stored once they have been shown", imgs > 0, imgs)
+            ctx2 = await b.new_context(); pg2 = await ctx2.new_page(); E2 = pg2.evaluate
+            await pg2.goto(URL + "guide/")
+            await E2("() => Promise.all(['refboard-test', 'dr-000000000000'].map(k => caches.open(k).then(c => c.put('/x/' + k, new Response('1')))))")
+            await pg2.goto(URL); await E2("() => navigator.serviceWorker.ready"); await pg2.wait_for_timeout(1200)
+            ks = await E2("() => caches.keys()")
+            ok("starting up removes only this app's old files, not another app's", "refboard-test" in ks and "dr-000000000000" not in ks and any(k.startswith("dr-") for k in ks), ks)
+            await pg2.reload(); await pg2.wait_for_timeout(500)
+            other = await E2("() => fetch('README.md').then(r => [r.status, !!navigator.serviceWorker.controller])")
+            await pg2.goto(URL + "src/guide/index.html"); await pg2.wait_for_timeout(300)
+            shown = await E2("() => [location.pathname, document.title]")
+            await pg2.goto(URL); await pg2.wait_for_timeout(300)
+            kept = await E2("() => caches.keys().then(ks => Promise.all(ks.map(k => caches.open(k).then(c => c.keys())))).then(a => a.flat().map(r => new URL(r.url).pathname))")
+            kept = [x for x in kept if x.endswith("README.md") or "/src/" in x]
+            ok("other pages under the same address load normally and are not stored", other == [200, True] and shown[0] == PREFIX + "src/guide/index.html" and not kept, [other, shown, kept])
+            await ctx2.close()
             # 自動保存: イベントを作る → 開き直しても残る
             async def tab(t):
                 await E("""t => { let b=[...document.querySelectorAll('button')].filter(b => !b.closest('[aria-hidden="true"]')).find(b => b.textContent.replace(/\\s+/g,'')===t);

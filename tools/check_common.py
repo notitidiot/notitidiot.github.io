@@ -1,8 +1,8 @@
-# 動作チェック用の共通部分: docs を公開先と同じ場所（tools/site.json の URL のパス。/ や /hanpu/）に置いて開く（GitHub Pages と同じ形）
+# 動作チェック用の共通部分: 公開するファイル（リポジトリのいちばん上）を公開先と同じ場所（tools/site.json の URL のパス。/ や /hanpu/）に置いて開く（GitHub Pages と同じ形）
 import asyncio, subprocess, sys, time, socket, os, tempfile, json
 from urllib.parse import urlparse
 from playwright.async_api import async_playwright
-DOCS = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "docs"))
+DIST = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 SITE = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "site.json"), encoding="utf-8"))
 PREFIX = urlparse(SITE["url"]).path or "/"   # 公開先でのパス（例: / や /hanpu/）
 CHROME = "/opt/google/chrome/chrome" if os.path.exists("/opt/google/chrome/chrome") else None
@@ -13,9 +13,9 @@ def free_port():
 class Server:
     def __enter__(self):
         if PREFIX == "/":
-            self.root = DOCS
+            self.root = DIST
         else:
-            self.root = tempfile.mkdtemp(); os.symlink(DOCS, os.path.join(self.root, PREFIX.strip("/")))
+            self.root = tempfile.mkdtemp(); os.symlink(DIST, os.path.join(self.root, PREFIX.strip("/")))
         self.port = free_port()
         self.p = subprocess.Popen([sys.executable, "-m", "http.server", str(self.port), "--bind", "127.0.0.1", "--directory", self.root], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         time.sleep(0.8)
