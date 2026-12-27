@@ -29,6 +29,7 @@ jobs:
       - uses: swatinem/rust-cache@v2
         with:
           workspaces: hanpu/pc -> target
+          cache-on-failure: true
       - run: npm ci --no-audit --no-fund
       - name: exe を作る
         run: |

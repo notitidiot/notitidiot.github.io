@@ -7097,7 +7097,7 @@ const pcSdp = c => ["v=0", "o=- 1 1 IN IP4 127.0.0.1", "s=-", "t=0 0", "a=ice-li
   `a=fingerprint:sha-256 ${c.fp}`, "a=setup:passive", "a=sctp-port:5000", "a=max-message-size:262144",
   ...c.ips.map((ip, i) => `a=candidate:${i + 1} 1 UDP ${2130706431 - i * 256} ${ip} ${c.port} typ host`), "a=end-of-candidates", ""].join("\r\n");
 // PC につなぐ。返すのは { ask(頼みごと) → 返事, close(), onClose }。一つの知らせは [長さ 4 バイト][中身] を 16KB ずつに分けて流す
-async function dialPc(code, ms = 8000) {
+async function dialPc(code, ms) {
   const c = pcCode(code); if (!c) throw new Error("code");
   const pc = new RTCPeerConnection({ iceServers:[] }), ch = pc.createDataChannel("hanpu", { negotiated:true, id:0 });
   ch.binaryType = "arraybuffer"; ch.bufferedAmountLowThreshold = 256 * 1024;
@@ -7260,12 +7260,14 @@ function PcSheet({ first, onClose }) {
   const dial = async code => {
     last.current = code; setWhy(""); setMode("dial"); if (link.current) { link.current.onClose = null; link.current.close(); link.current = null; }
     try {
-      const l = await dialPc(code);
+      const l = await dialPc(code, saved.current.name ? 9000 : 15000);   // 初めてのときは、PC の側で「許可」を押すあいだも待つ
       if (!alive.current) { l.close(); return; }
       link.current = l; l.onClose = () => { if (link.current === l) { link.current = null; if (alive.current) { setMode("fail"); setBusy(null); busyRef.current = false; setPick(null); } } };
       const r = await l.ask({ t:"hi", v:LINK_VER, name:here });
       saved.current = { code:"#pc=" + /#pc=([\w-]+)/.exec(code)[1], name:r.name }; lsSet(PC_KEY, JSON.stringify(saved.current));
-      if (alive.current) { setPc({ name:r.name, list:r.list }); setOff({}); setDone({}); setMode("on"); }
+      if (!alive.current) return;
+      const some = give => rowsOf(r.list, give).some(x => x.words.length);
+      setPc({ name:r.name, list:r.list }); setOff({}); setDone({}); setDir(!some(true) && some(false) ? "take" : "give"); setMode("on");
     } catch (e) {
       if (!alive.current) return;
       if (e.message === "version" && link.current) { link.current.onClose = null; link.current.close(); link.current = null; }
@@ -7284,14 +7286,14 @@ function PcSheet({ first, onClose }) {
 
   // 渡す側・受け取る側の一覧を見比べて、行を作る
   const give = dir === "give";
-  const rows = useMemo(() => {
-    if (mode !== "on" || !pc.list) return [];
-    const mine = shareList(shareStore.get()), from = give ? mine : pc.list, to = give ? pc.list : mine;
+  const rowsOf = (list, give) => {
+    const mine = shareList(shareStore.get()), from = give ? mine : list, to = give ? list : mine;
     const rows = from.events.map(e => { const d = shareDiff(e, from.events, to.events); return { key:"e" + e.lid, lid:e.lid, name:e.name, sub:[shortDate(e.date), e.n ? `売上 ${e.n}件 ${fmt(e.yen)}` : ""].filter(Boolean).join("　"), words:shareWord(d) }; });
     const cd = circleDiff(from.circles, to.circles);
     if (from.circles.length) rows.push({ key:CIRCLES, name:"サークル帳", sub:`${from.circles.length}件`, words:cd.length ? [`${cd.length}件`] : [] });
     return rows;
-  }, [mode, give, pc.list, done]);
+  };
+  const rows = useMemo(() => mode === "on" && pc.list ? rowsOf(pc.list, give) : [], [mode, give, pc.list, done]);
   const checked = r => done[r.key] === undefined && (off[r.key] === undefined ? r.words.length > 0 : off[r.key]);
   const todo = rows.filter(checked);
   const ask = m => link.current ? link.current.ask(m) : Promise.reject(new Error("closed"));
@@ -7434,7 +7436,7 @@ async function deskAnswer(client, m, note) {
     const r = receiveEvent(shareStore.get(), p, deviceId(), m.pick);
     if (r.ask) return { ask:true };
     shareStore.set(r.st);
-    note.log({ name:p.event.name, word:doneWord(r) || "受け取りました", evId:r.evId, from:client.name });
+    note.log({ name:p.event.name, word:doneWord(r) || "受け取りました", evId:p.sales.length ? r.evId : null, from:client.name });
     return { r:{ added:r.added, newSales:r.newSales, lostSales:r.lostSales, as:r.as } };
   }
   if (m.t === "get") { const p = takeOut(m.lid); if (!p) throw new Error("none"); client.given.set(key, p); return { ev:foldImages(p) }; }

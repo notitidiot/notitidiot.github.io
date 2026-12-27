@@ -85,7 +85,10 @@ def main():
         if not d: print("FAIL シミュレータが無い:", want, [x["name"] for x in devs]); bad += 1; continue
         dev.update(id=d["udid"], name=want.replace(" ", "")); done.clear(); got.clear(); print("==", d["name"], flush=True)
         subprocess.run(["xcrun", "simctl", "boot", d["udid"]], capture_output=True); subprocess.run(["xcrun", "simctl", "bootstatus", d["udid"], "-b"], capture_output=True, timeout=600)
-        subprocess.run(["xcrun", "simctl", "openurl", d["udid"], f"http://127.0.0.1:{web.server_port}/hanpu/{hash_}"])
+        for i in range(6):   # 起動した直後は、開くのに時間がかかって失敗することがある
+            r = subprocess.run(["xcrun", "simctl", "openurl", d["udid"], f"http://127.0.0.1:{web.server_port}/hanpu/{hash_}"], capture_output=True, text=True)
+            if not r.returncode: break
+            print("  もう一度開く:", r.stderr.strip().split("\n")[-1], flush=True); time.sleep(15)
         if not done.wait(240): print("FAIL", want, "最後まで動かない", got[-3:]); subprocess.run(["xcrun", "simctl", "io", d["udid"], "screenshot", str(OUT / f"{dev['name']}-timeout.png")]); bad += 1
         bad += sum(t in ("ng", "error") for t, _ in got) + (0 if sum(t == "ok" for t, _ in got) >= 4 else 1)
         time.sleep(1.0)

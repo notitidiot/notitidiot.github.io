@@ -33,10 +33,15 @@ class Pc:
             self.p = subprocess.Popen(["WebKitWebDriver", f"--port={self.port}"], env=env, stdout=open(home + "/driver.log", "a"), stderr=subprocess.STDOUT, start_new_session=True)
     async def open(self, pw):
         if WIN:
+            why = None
             for i in range(100):
-                try: self.b = await pw.chromium.connect_over_cdp(f"http://127.0.0.1:{self.port}"); break
-                except Exception: await asyncio.sleep(0.3)
-            self.pg = self.b.contexts[0].pages[0]
+                try: self.b = await pw.chromium.connect_over_cdp(f"http://127.0.0.1:{self.port}"); self.pg = self.b.contexts[0].pages[0]; why = None; break
+                except Exception as e: why = str(e)[:300]; await asyncio.sleep(0.3)
+            if why:   # つながらないわけを調べる材料を残す
+                ps = lambda c: subprocess.run(["powershell", "-NoProfile", "-Command", c], capture_output=True, text=True, errors="replace").stdout.strip()
+                print("  アプリ:", self.p.poll(), "/", why); print(ps("Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'hanpu|webview2' } | ForEach-Object { $_.Name + ' ' + $_.CommandLine } | Select-Object -First 4")[:3000])
+                ps("Add-Type -AssemblyName System.Windows.Forms,System.Drawing; $b=[System.Windows.Forms.Screen]::PrimaryScreen.Bounds; $i=New-Object System.Drawing.Bitmap $b.Width,$b.Height; [System.Drawing.Graphics]::FromImage($i).CopyFromScreen(0,0,0,0,$i.Size); $i.Save('" + os.path.join(OUT, "screen.png") + "')")
+                raise RuntimeError("PC 版の画面につながらない")
         else:
             for _ in range(100):
                 try: self.req("GET", "/status"); break
@@ -127,7 +132,8 @@ async def main():
     def ok(name, cond, extra=""):
         res.append(("PASS " if cond else "FAIL ") + name + (("  — " + json.dumps(extra, ensure_ascii=False)[:300]) if extra != "" and not cond else "")); print(res[-1], flush=True)
     home = tempfile.mkdtemp(prefix="hanpu-pc-")
-    if WIN: shutil.rmtree(os.path.join(os.environ["APPDATA"], "jp.hanpu.desktop"), ignore_errors=True)
+    if WIN:
+        for d in ("APPDATA", "LOCALAPPDATA"): shutil.rmtree(os.path.join(os.environ[d], "jp.hanpu.desktop"), ignore_errors=True)
     demo = copy.deepcopy(gs.DEMO)
     pic = picture()   # 画像の入った商品（取引にも同じ画像が入る）
     demo["events"][0]["items"][0]["image"] = pic
@@ -139,8 +145,8 @@ async def main():
             it = next(i for i in demo["events"][0]["items"] if i["id"] == c["id"]); it["stock"] -= c["qty"]
     with Server() as srv:
         async with async_playwright() as pw:
-            pc = await Pc(home).open(pw)
-            try: await run(pw, srv, pc, demo, ok, errs, home)
+            pc = G["pc"] = Pc(home)
+            try: await pc.open(pw); await run(pw, srv, pc, demo, ok, errs, home)
             except Exception as e:
                 import traceback; traceback.print_exc(); ok("通しで最後まで動く", False, str(e)[:300])
             finally:
@@ -231,8 +237,9 @@ async def run(pw, srv, pc, demo, ok, errs, home):
     await pc_rename("既刊2", "既刊2（増刷）"); d = await pc.saved(lambda d: "既刊2（増刷）" in stock(d, "冬の即売会"))
     ok("（PC で商品の名前を直す）", "既刊2（増刷）" in stock(d, "冬の即売会"), list(stock(d, "冬の即売会")))
     await menu(); await click_text(ph, "PC とつなぐ", exact=False); await pwait("PC へ渡す"); l = await rows()
-    ok("iPhone から渡す物は無い", "同じ" in l[0], l); await click_text(ph, "PC から受け取る"); await ph.wait_for_timeout(300); l = await rows()
-    ok("PC から受け取る物は「内容の変更」と出る", "内容の変更" in l[0] and l[0].endswith("[x]"), l); await go("受け取る"); st = await state()
+    ok("渡す物が無く、受け取る物があれば「受け取る」から始まり、「内容の変更」と出る", "内容の変更" in l[0] and l[0].endswith("[x]"), l)
+    await click_text(ph, "PC へ渡す"); await ph.wait_for_timeout(300); l = await rows(); ok("iPhone から渡す物は無い", "同じ" in l[0], l)
+    await click_text(ph, "PC から受け取る"); await ph.wait_for_timeout(300); await go("受け取る"); st = await state()
     ok("iPhone: PC で直した名前になり、売上と在庫はそのまま", "既刊2（増刷）" in stock(st, "冬の即売会") and len(st["history"]) == 7 and stock(st, "冬の即売会") == stock(d, "冬の即売会"), stock(st, "冬の即売会"))
 
     # ── 両方で内容を変えた: どちらにするか聞く。売上は両方の分が残る ──

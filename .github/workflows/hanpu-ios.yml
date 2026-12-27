@@ -24,6 +24,7 @@ jobs:
       - uses: swatinem/rust-cache@v2
         with:
           workspaces: hanpu/pc -> target
+          cache-on-failure: true
       - name: PC 版を作る
         working-directory: hanpu/pc
         run: |
