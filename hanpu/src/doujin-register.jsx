@@ -7260,7 +7260,12 @@ function PcSheet({ first, onClose }) {
   const dial = async code => {
     last.current = code; setWhy(""); setMode("dial"); if (link.current) { link.current.onClose = null; link.current.close(); link.current = null; }
     try {
-      const l = await dialPc(code, saved.current.name ? 9000 : 15000);   // 初めてのときは、PC の側で「許可」を押すあいだも待つ
+      // 1 回でつながらなければ、もう 1 回だけ初めからやり直す。初めてのときは、PC の側で「許可」を押すあいだも待つ
+      let l = null;
+      for (const ms of saved.current.name ? [5000, 5000] : [7000, 10000]) {
+        try { l = await dialPc(code, ms); break; } catch (e) { if (!alive.current || e.message === "code") throw e; }
+      }
+      if (!l) throw new Error("timeout");
       if (!alive.current) { l.close(); return; }
       link.current = l; l.onClose = () => { if (link.current === l) { link.current = null; if (alive.current) { setMode("fail"); setBusy(null); busyRef.current = false; setPick(null); } } };
       const r = await l.ask({ t:"hi", v:LINK_VER, name:here });

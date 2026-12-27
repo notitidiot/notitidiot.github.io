@@ -4,7 +4,7 @@
 import copy, http.server, json, os, pathlib, re, shutil, subprocess, sys, threading, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 HERE = pathlib.Path(__file__).resolve().parent
-APP, OUT, WANT = sys.argv[1], pathlib.Path(sys.argv[2]).resolve(), sys.argv[3:] or ["iPhone", "iPad Pro"]
+APP, OUT, WANT = sys.argv[1], pathlib.Path(sys.argv[2]).resolve(), sys.argv[3:] or ["iPad Pro", "iPhone"]
 OUT.mkdir(parents=True, exist_ok=True)
 DATA = pathlib.Path.home() / "Library/Application Support/jp.hanpu.desktop"
 
@@ -62,7 +62,9 @@ class Web(http.server.SimpleHTTPRequestHandler):
         if p in ("/hanpu/", "/hanpu/index.html"):
             return self.reply((HERE.parent / "index.html").read_text(encoding="utf-8").replace("</body>", '<script src="/drive.js"></script></body>'), "text/html; charset=utf-8")
         if p == "/hanpu/sw.js": self.send_error(404); return   # 台本を足したページを、しまわせない
-        self.path = self.path.replace("/hanpu/", "/", 1); super().do_GET()
+        self.path = self.path.replace("/hanpu/", "/", 1)
+        try: super().do_GET()
+        except (ConnectionError, BrokenPipeError): pass
     def do_POST(self):
         m = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         if m["t"] == "shot": subprocess.run(["xcrun", "simctl", "io", dev["id"], "screenshot", str(OUT / f"{dev['name']}-{m['x']}.png")], capture_output=True)
@@ -93,10 +95,13 @@ def main():
         if not d: print("FAIL シミュレータが無い:", want, [x["name"] for x in devs]); bad += 1; continue
         dev.update(id=d["udid"], name=want.replace(" ", "")); done.clear(); got.clear(); print(time.strftime("%H:%M:%S"), "==", d["name"], flush=True)
         subprocess.run(["xcrun", "simctl", "boot", d["udid"]], capture_output=True); subprocess.run(["xcrun", "simctl", "bootstatus", d["udid"], "-b"], capture_output=True, timeout=600)
-        for i in range(6):   # 起動した直後は、開くのに時間がかかって失敗することがある
-            r = subprocess.run(["xcrun", "simctl", "openurl", d["udid"], f"http://127.0.0.1:{web.server_port}/hanpu/{hash_}"], capture_output=True, text=True)
-            if not r.returncode: break
-            print("  もう一度開く:", r.stderr.strip().split("\n")[-1], flush=True); time.sleep(15)
+        # 起動した直後は、開くのに時間がかかって失敗することがある。先に軽いページで Safari を起こしておく
+        for url in ("/hanpu/tools/site.json", "/hanpu/" + hash_):
+            for i in range(8):
+                r = subprocess.run(["xcrun", "simctl", "openurl", d["udid"], f"http://127.0.0.1:{web.server_port}{url}"], capture_output=True, text=True)
+                if not r.returncode: break
+                print(time.strftime("%H:%M:%S"), "  もう一度開く:", r.stderr.strip().split("\n")[-1], flush=True); time.sleep(10)
+            time.sleep(8)
         if not done.wait(480): print("FAIL", want, "最後まで動かない", got[-3:]); subprocess.run(["xcrun", "simctl", "io", d["udid"], "screenshot", str(OUT / f"{dev['name']}-timeout.png")]); bad += 1
         bad += sum(t in ("ng", "error") for t, _ in got) + (0 if sum(t == "ok" for t, _ in got) >= 4 else 1)
         time.sleep(1.0)
