@@ -40,6 +40,36 @@ function bumpUid(data) {
   walk(data);
   _uid = Math.max(_uid, Math.floor(max));
 }
+// セットの中身（単品の番号）を付け替える
+const mapSets = (bundles, to) => (bundles || []).map(b => ({ ...b, components:(b.components || []).map(c => ({ ...c, itemId:to(c.itemId) })) }));
+// 別のイベントのセットを入れるとき: 中身を、入れる先の同じ名前の単品にする。無ければその単品もいっしょに足す（add）
+function bringSets(bundles, srcItems, items) {
+  const add = [], to = new Map();
+  const find = id => {
+    if (!to.has(id)) {
+      const src = srcItems.find(i => i.id === id), same = src && items.find(i => i.name === src.name);
+      if (src && !same) { const it = { ...src, id:uid() }; add.push(it); to.set(id, it.id); } else to.set(id, same ? same.id : id);
+    }
+    return to.get(id);
+  };
+  return { bundles:mapSets(bundles, find), add };
+}
+// 前の版で複製したイベント・別のイベントから足したセットは、中身が元のイベントの単品を指したままで、値段が ¥0 になり在庫も減らなかった。
+// 今のイベントの同じ名前の単品に指し直す（並び順も、複製したままなら元と同じ順にする）
+function fixLostSets(events) {
+  const itemOf = new Map(), setOf = new Map();
+  events.forEach(e => { (e.items || []).forEach(i => itemOf.set(i.id, i)); (e.bundles || []).forEach(b => setOf.set(b.id, b)); });
+  return events.map(e => {
+    const items = e.items || [], bundles = e.bundles || [], has = (l, id) => l.some(x => x.id === id);
+    const to = (l, all, id) => { const o = has(l, id) ? null : all.get(id), same = o ? l.filter(x => x.name === o.name) : []; return same.length === 1 ? same[0].id : id; };
+    const lost = bundles.some(b => (b.components || []).some(c => to(items, itemOf, c.itemId) !== c.itemId));
+    const order = Array.isArray(e.registerOrder) ? e.registerOrder : [];
+    const lostOrder = order.length > 0 && !order.some(o => has(o.kind === "bundle" ? bundles : items, o.id));
+    if (!lost && !lostOrder) return e;
+    return { ...e, bundles: lost ? mapSets(bundles, id => to(items, itemOf, id)) : e.bundles,
+      registerOrder: lostOrder ? order.map(o => ({ ...o, id: o.kind === "bundle" ? to(bundles, setOf, o.id) : to(items, itemOf, o.id) })) : e.registerOrder };
+  });
+}
 // 文字のファイルを端末に保存する（バックアップ・イベントのファイル・カレンダーのファイル）
 function saveTextFile(name, text, type) {
   const url = URL.createObjectURL(new Blob([text], { type }));
@@ -3501,7 +3531,7 @@ function ImportFromEventModal({ type, otherEvents, currentItems, currentBundles,
       return { ...x, id: uid(), stock: newStock, initialStock: newStock, _genreName: g ? g.name : null, _genreColor: g ? g.color : null };
     });
     if (type === "items") onImportItems(toAdd);
-    else onImportBundles(toAdd);
+    else onImportBundles(toAdd, srcEvent?.items || []);
     onClose();
   };
 
@@ -4342,10 +4372,13 @@ function ItemsTab({ items, setItems, bundles, setBundles, otherEvents, isWide, i
             const added = newItems.map(({ _genreName, _genreColor, ...it }) => ({...it, id:uid(), genreId: (_genreName && gm[_genreName]) || null}));
             setItems(p => [...added, ...p]);
             setRegisterOrder(o => [...added.map(x => ({ kind:"item", id:x.id })), ...(Array.isArray(o) ? o : [])]); }}
-          onImportBundles={newBundles => { const gm = genreOps ? genreOps.ensure(newBundles.map(x => x._genreName ? { name:x._genreName, color:x._genreColor } : null)) : {};
-            const added = newBundles.map(({ _genreName, _genreColor, ...b }) => ({...b, id:uid(), genreId: (_genreName && gm[_genreName]) || null}));
+          onImportBundles={(newBundles, srcItems) => { const gm = genreOps ? genreOps.ensure(newBundles.map(x => x._genreName ? { name:x._genreName, color:x._genreColor } : null)) : {};
+            const { bundles:sets, add } = bringSets(newBundles, srcItems, items);
+            const added = sets.map(({ _genreName, _genreColor, ...b }) => ({...b, id:uid(), genreId: (_genreName && gm[_genreName]) || null}));
+            const parts = add.map(it => ({ ...it, genreId:null }));
+            if (parts.length) setItems(p => [...parts, ...p]);
             setBundles(p => [...added, ...p]);
-            setRegisterOrder(o => [...added.map(x => ({ kind:"bundle", id:x.id })), ...(Array.isArray(o) ? o : [])]); }}
+            setRegisterOrder(o => [...added.map(x => ({ kind:"bundle", id:x.id })), ...parts.map(x => ({ kind:"item", id:x.id })), ...(Array.isArray(o) ? o : [])]); }}
           onClose={() => setImportModal(null)}
         />
       )}
@@ -6463,9 +6496,12 @@ function EventsTab({ events, setEvents, activeEventId, setActiveEventId, isWide,
     setEvents(p => {
       const idx = p.findIndex(x => x.id === ev.id);
       const names = p.map(e => e.name);
-      const copy = { ...ev, id:uid(), name:uniqueCopyName(ev.name, names),
-        items: ev.items.map(it=>({...it,id:uid()})),
-        bundles: ev.bundles.map(b=>({...b,id:uid()})) };
+      // 中の番号も付け直すので、セットの中身と並び順も新しい番号に合わせる
+      const id = uid(), itemId = new Map(ev.items.map(it => [it.id, uid()])), bundleId = new Map(ev.bundles.map(b => [b.id, uid()]));
+      const copy = { ...ev, id, name:uniqueCopyName(ev.name, names),
+        items: ev.items.map(it=>({...it,id:itemId.get(it.id)})),
+        bundles: mapSets(ev.bundles, x => itemId.get(x) ?? x).map(b=>({...b,id:bundleId.get(b.id)})),
+        registerOrder: (ev.registerOrder || []).map(o => ({ ...o, id:(o.kind === "bundle" ? bundleId : itemId).get(o.id) ?? o.id })) };
       const next = [...p];
       next.splice(idx + 1, 0, copy);
       return next;
@@ -7232,7 +7268,7 @@ export default function App() {
   restoreRef.current = d => {
     if (!d) { setHistory([]); return; }
     bumpUid(d);
-    setEvents(d.events);
+    setEvents(fixLostSets(d.events));
     if (Array.isArray(d.history)) setHistory(d.history);
     if (Array.isArray(d.greetings)) setGreetings(d.greetings);
     if (Array.isArray(d.circles)) setCircles(d.circles);
@@ -7327,7 +7363,7 @@ export default function App() {
           const data = JSON.parse(String(re.target.result).replace(/^﻿/, ""));
           if (data && data.kind === "hanpu-event" && data.event) { importEventData(data); return; }   // イベントのファイルなら、そのイベントを足す
           bumpUid(data);
-          if (data.events) setEvents(data.events);
+          if (data.events) setEvents(fixLostSets(data.events));
           if (data.history) { const ev0 = data.events?.[0]?.id ?? FIRST_EVENT_ID; setHistory(data.history.map(h => h.eventId == null ? { ...h, eventId: ev0 } : h)); }
           if (data.greetings) setGreetings(data.greetings);
           if (data.circles) setCircles(data.circles);
