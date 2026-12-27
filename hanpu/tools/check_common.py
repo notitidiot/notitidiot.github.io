@@ -1,4 +1,4 @@
-# 動作チェック用の共通部分: 公開するファイル（リポジトリのいちばん上）を公開先と同じ場所（tools/site.json の URL のパス。/ や /hanpu/）に置いて開く（GitHub Pages と同じ形）
+# 動作チェック用の共通部分: 公開するファイル（hanpu/）を公開先と同じ場所（tools/site.json の URL のパス。/ や /hanpu/）に置いて開く（GitHub Pages と同じ形）
 import asyncio, subprocess, sys, time, socket, os, tempfile, json
 from urllib.parse import urlparse
 from playwright.async_api import async_playwright

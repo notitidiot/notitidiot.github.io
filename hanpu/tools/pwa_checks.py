@@ -1,5 +1,5 @@
 # ホーム画面に追加して使う版（PWA）: マニフェスト・アイコン・オフラインで開ける・自動保存・番号が重ならない・使い方ページ
-# 使い方: pwa_checks.py <公開するファイルのフォルダ（リポジトリのいちばん上）> [WxH] [置き場所のパス 例: / や /hanpu/]
+# 使い方: pwa_checks.py <公開するファイルのフォルダ（hanpu/）> [WxH] [置き場所のパス 例: / や /hanpu/]
 import asyncio, sys, json, subprocess, time, socket, os, re
 from playwright.async_api import async_playwright
 DIST = sys.argv[1]
@@ -74,10 +74,10 @@ async def run():
             ok("images on the usage page are stored once they have been shown", imgs > 0, imgs)
             ctx2 = await b.new_context(); pg2 = await ctx2.new_page(); E2 = pg2.evaluate
             await pg2.goto(URL + "guide/")
-            await E2("() => Promise.all(['refboard-test', 'dr-000000000000'].map(k => caches.open(k).then(c => c.put('/x/' + k, new Response('1')))))")
+            await E2("() => Promise.all(['other-app-test', 'hanpu-000000000000'].map(k => caches.open(k).then(c => c.put('/x/' + k, new Response('1')))))")
             await pg2.goto(URL); await E2("() => navigator.serviceWorker.ready"); await pg2.wait_for_timeout(1200)
             ks = await E2("() => caches.keys()")
-            ok("starting up removes only this app's old files, not another app's", "refboard-test" in ks and "dr-000000000000" not in ks and any(k.startswith("dr-") for k in ks), ks)
+            ok("starting up removes only this app's old files, not another app's", "other-app-test" in ks and "hanpu-000000000000" not in ks and any(k.startswith("hanpu-") for k in ks), ks)
             await pg2.reload(); await pg2.wait_for_timeout(500)
             other = await E2("() => fetch('README.md').then(r => [r.status, !!navigator.serviceWorker.controller])")
             await pg2.goto(URL + "src/guide/index.html"); await pg2.wait_for_timeout(300)

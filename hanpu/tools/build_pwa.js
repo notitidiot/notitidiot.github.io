@@ -90,7 +90,7 @@ if (guideSrc) {
 const files = ['index.html', 'manifest.webmanifest', ...ICONS, ...PAGES];
 const hash = crypto.createHash('sha1');
 [...files, ...GUIDE_FILES].forEach(f => hash.update(fs.readFileSync(path.join(outDir, f))));
-const version = 'dr-' + hash.digest('hex').slice(0, 12);
+const version = 'hanpu-' + hash.digest('hex').slice(0, 12);
 const sw = `// 頒布レジ: オフラインでも開けるようにする（${version}）
 const VERSION = ${JSON.stringify(version)};
 const FILES = ${JSON.stringify(['./', ...files.map(f => './' + f)])};
@@ -102,7 +102,7 @@ self.addEventListener('install', e => {
   e.waitUntil(caches.open(VERSION).then(c => c.addAll(FILES.map(f => new Request(f, { cache: 'reload' })))).then(() => self.skipWaiting()));
 });
 self.addEventListener('activate', e => {
-  e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k.startsWith('dr-') && k !== VERSION).map(k => caches.delete(k)))).then(() => self.clients.claim()));
+  e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k.startsWith('hanpu-') && k !== VERSION).map(k => caches.delete(k)))).then(() => self.clients.claim()));
 });
 // しまってある物をすぐ返し、つながっていれば裏で新しい物に取り替える（次に開いたときに新しい版になる）
 // ページを開くときは、そのページの index.html を返す（アプリは ./index.html、使い方は ./guide/index.html）
