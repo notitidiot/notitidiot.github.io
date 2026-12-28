@@ -130,7 +130,7 @@ async function saveTx(mode, run, stale) {
     try {
       db = await saveOpen();
       return await new Promise((res, rej) => {
-        const tx = db.transaction(SAVE_STORE, mode), q = run(tx.objectStore(SAVE_STORE));
+        const tx = db.transaction(SAVE_STORE, mode), q = run(tx.objectStore(SAVE_STORE), i);
         tx.oncomplete = () => res(q.result);
         tx.onerror = tx.onabort = () => rej(tx.error || q.error || new Error("abort"));
       });
@@ -146,15 +146,34 @@ async function saveTx(mode, run, stale) {
 // そのまま書くと、売るほど大きくなって保存に時間がかかり、しまいには保存できなくなる。events などは元の場所に置く（前の版でも読めるように）
 const packSave = d => { const { body, long } = foldImages(d); return { ...body, long }; };
 const openSave = d => { if (!d || d.body || !Array.isArray(d.long)) return readFolded(d); const { long, ...body } = d; return unfoldImages({ body, long }); };
+// 同じブラウザの 2 つのタブで開いていると、前から開いていたほうの保存で、もう片方の売上が消えてしまう。
+// そこで保存のたびに番号（rev）を付け、書く前に、今ある物が「この画面が読んだ・書いた物」かを見る。違えば書かずに "old" を返す（App が読み直す）
+const SAVE_REV = "rev", SAVE_TAB = Math.random().toString(36).slice(2, 12) + "-";
+let saveSeen = null, saveTabs = null;
+try { if (AUTO_SAVE && !DESK && typeof BroadcastChannel !== "undefined") saveTabs = new BroadcastChannel("hanpu-saved"); } catch (e) { /* 使えなければ、画面に戻ったときに見る */ }
+const saveKnown = rev => rev == null || rev === saveSeen || String(rev).startsWith(SAVE_TAB);
 function saveRead() {
   if (DESK) return deskCall("data_read").then(b => { const t = new TextDecoder().decode(b); return t ? openSave(JSON.parse(t)) : null; });
-  return saveTx("readonly", st => st.get(SAVE_KEY)).then(d => openSave(d || null));
+  return saveTx("readonly", st => { const d = st.get(SAVE_KEY), r = st.get(SAVE_REV); return { get result() { return [d.result, r.result]; } }; })
+    .then(([d, rev]) => { const x = openSave(d || null); saveSeen = rev; return x; });
 }
+// ほかのタブで保存された物があるか
+const saveStale = () => saveTx("readonly", st => st.get(SAVE_REV)).then(rev => !saveKnown(rev));
 let deskSaving = Promise.resolve(), saveNo = 0;
-function saveWrite(data) {
-  if (DESK) return deskSaving = deskSaving.catch(() => {}).then(() => deskCall("data_write", new TextEncoder().encode(JSON.stringify(foldImages(data)))));
-  const no = ++saveNo;
-  return saveTx("readwrite", st => st.put(packSave(data), SAVE_KEY), () => no !== saveNo);
+// leaving: 閉じる・裏に回るとき。返事を待っているあいだに止められることがあるので、見比べずに、その場で書き終える（やり直すときは見比べる）
+function saveWrite(data, leaving) {
+  if (DESK) return deskSaving = deskSaving.catch(() => {}).then(() => deskCall("data_write", new TextEncoder().encode(JSON.stringify(foldImages(data))))).then(() => "ok");
+  const no = ++saveNo, rev = SAVE_TAB + no, body = packSave(data);
+  return saveTx("readwrite", (st, again) => {
+    const put = () => { st.put(body, SAVE_KEY); st.put(rev, SAVE_REV); };
+    if (leaving && !again) { put(); if (st.transaction.commit) st.transaction.commit(); return { result:"ok" }; }
+    const out = {}, q = st.get(SAVE_REV);
+    q.onsuccess = () => {
+      if (!saveKnown(q.result)) { out.result = "old"; return; }
+      try { put(); out.result = "ok"; } catch (e) { out.error = e; st.transaction.abort(); }
+    };
+    return out;
+  }, () => no !== saveNo).then(r => { if (r === "ok" && saveTabs) saveTabs.postMessage(rev); return r; });
 }
 
 // 画面の高さ。スマホのブラウザ（Safari など）では 100vh がツールバーに隠れた部分まで含むため、
@@ -7132,16 +7151,22 @@ async function dialPc(code, ms) {
   ch.binaryType = "arraybuffer"; ch.bufferedAmountLowThreshold = 256 * 1024;
   const wait = new Map(), link = { onClose:null };
   let no = 0, ended = false, line = Promise.resolve(), parts = [], have = 0, need = -1, slow = 0;
+  // 返事を待っているのに、送る方も受ける方も 25 秒動かなければ、切れたことにする（PC の画面が固まったときなど）
+  let given = 0, went = 0, still = 0;
+  const watch = setInterval(() => { const n = given - ch.bufferedAmount; still = wait.size && n === went ? still + 1 : 0; went = n; if (still >= 10) end(); }, 2500);
   const end = () => {
     if (ended) return;
-    ended = true; clearTimeout(slow); try { pc.close(); } catch (e) { /* もう閉じている */ }
+    ended = true; clearTimeout(slow); clearInterval(watch); try { pc.close(); } catch (e) { /* もう閉じている */ }
     wait.forEach(w => w.ng(new Error("closed"))); wait.clear();
     if (link.onClose) link.onClose();
   };
   const join = () => { const o = new Uint8Array(have); let p = 0; for (const b of parts) { o.set(b, p); p += b.length; } return o; };
-  const got = u8 => { const m = JSON.parse(new TextDecoder().decode(u8)), w = wait.get(m.a); if (w) { wait.delete(m.a); if (m.err) w.ng(new Error(m.err)); else w.ok(m); } };
+  const got = u8 => {
+    const m = JSON.parse(new TextDecoder().decode(u8)); if (m.bye) { end(); return; }   // PC を閉じた・PC の画面を読み込み直した
+    const w = wait.get(m.a); if (w) { wait.delete(m.a); if (m.err) w.ng(new Error(m.err)); else w.ok(m); }
+  };
   ch.onmessage = e => {
-    parts.push(new Uint8Array(e.data)); have += e.data.byteLength;
+    still = 0; parts.push(new Uint8Array(e.data)); have += e.data.byteLength;
     for (;;) {
       if (need < 0) { if (have < 4) return; const j = join(); need = new DataView(j.buffer).getUint32(0); parts = [j.subarray(4)]; have = j.length - 4; }
       if (have < need) return;
@@ -7167,7 +7192,7 @@ async function dialPc(code, ms) {
     for (let i = 0; i < h.length; i += 16384) {
       while (ch.bufferedAmount > 1048576) { if (ended) return; await new Promise(r => { const f = () => { ch.removeEventListener("bufferedamountlow", f); clearTimeout(t); r(); }, t = setTimeout(f, 500); ch.addEventListener("bufferedamountlow", f); }); }
       if (ended) return;
-      ch.send(h.subarray(i, i + 16384));
+      const b = h.subarray(i, i + 16384); ch.send(b); given += b.length;
     }
   };
   link.ask = msg => new Promise((ok, ng) => {
@@ -8122,9 +8147,10 @@ export default function App() {
 
 
   const handleSale = useCallback((cart, total) => {
-    const now  = new Date();
-    const time = now.toLocaleTimeString("ja-JP", { hour:"2-digit", minute:"2-digit" });
-    const date = now.toLocaleDateString("ja-JP", { year:"numeric", month:"2-digit", day:"2-digit" });
+    // 端末の設定（12 時間表示など）で形が変わらないように、自分で組み立てる
+    const now = new Date(), two = n => String(n).padStart(2, "0");
+    const time = `${two(now.getHours())}:${two(now.getMinutes())}`;
+    const date = `${now.getFullYear()}/${two(now.getMonth() + 1)}/${two(now.getDate())}`;
     const txId = uid();
     const itemUsage = {};
     const bundleUsage = {};
@@ -8210,24 +8236,57 @@ export default function App() {
     if (!st.events.some(e => e.id === activeEventId)) setActiveEventId(st.events[0].id);
   };
   shareStore.show = evId => { setActiveEventId(evId); setActiveTab("sales"); };
-  restoreRef.current = d => {
+  const savedRef = useRef(null); // 端末に入っている物と同じだと分かっている中身（これと同じあいだは、保存しなくてよい）
+  // here: 開いているあいだに読み直すとき。使っているイベントはそのままにする
+  restoreRef.current = (d, here) => {
     if (!d) { setHistory([]); return; }
     bumpUid(d);
-    setEvents(fixLostSets(d.events));
-    if (Array.isArray(d.history)) setHistory(d.history);
-    if (Array.isArray(d.greetings)) setGreetings(d.greetings);
-    if (Array.isArray(d.circles)) setCircles(d.circles);
-    if (d.events.some(e => e.id === d.activeEventId)) setActiveEventId(d.activeEventId);
-    else setActiveEventId(d.events[0].id);
+    const list = (k, now) => Array.isArray(d[k]) ? d[k] : now, has = id => d.events.some(e => e.id === id);
+    const st = { events:fixLostSets(d.events), history:list("history", history), greetings:list("greetings", greetings), circles:list("circles", circles),
+      activeEventId: here && has(activeEventId) ? activeEventId : has(d.activeEventId) ? d.activeEventId : d.events[0].id };
+    setEvents(st.events); setHistory(st.history); setGreetings(st.greetings); setCircles(st.circles); setActiveEventId(st.activeEventId);
+    savedRef.current = st.events.every((e, i) => e === d.events[i]) ? st : null;   // 前の版のデータを直したとき（fixLostSets）は、直した物を保存する
   };
   // 変わったら少し待ってから保存する。閉じる・裏に回るときはすぐ保存する
   const saveNowRef = useRef(null);
   const saveFailed = useRef(false); // もう知らせたか（保存できるようになったら戻す）
-  saveNowRef.current = () => canSave.current ? saveWrite({ events, history, greetings, circles, activeEventId, _v:1 }).then(() => { saveFailed.current = false; }, () => {
-    if (saveFailed.current) return;
-    saveFailed.current = true;
-    alert("データを保存できません。端末の空き容量を確かめてください。\nこのまま閉じると、最後のほうの変更が消えます。メニューの「バックアップ」で書き出しておいてください。");
-  }) : Promise.resolve();
+  const kept = st => ["events", "history", "greetings", "circles"].every(k => savedRef.current && savedRef.current[k] === st[k]);
+  saveNowRef.current = async leaving => {
+    const st = { events, history, greetings, circles, activeEventId };
+    if (!canSave.current || (kept(st) && savedRef.current.activeEventId === activeEventId)) return;
+    try {
+      const r = await saveWrite({ ...st, _v:1 }, leaving);
+      if (r === "old") await rereadRef.current(); else if (r === "ok") savedRef.current = st;
+      saveFailed.current = false;
+    } catch (e) {
+      if (saveFailed.current) return;
+      saveFailed.current = true;
+      alert("データを保存できません。端末の空き容量を確かめてください。\nこのまま閉じると、最後のほうの変更が消えます。メニューの「バックアップ」で書き出しておいてください。");
+    }
+  };
+  // 同じブラウザのほかのタブで変えていたら、その内容を読み込む（この画面に戻ったとき・ほかのタブが保存したとき・保存しようとしたとき）
+  const rereadRef = useRef(null);
+  rereadRef.current = async () => {
+    const d = await saveRead();
+    if (!d || !Array.isArray(d.events) || !d.events.length) return;
+    const lost = savedRef.current && !kept(backupRef.current);
+    restoreRef.current(d, true);
+    if (lost) alert("頒布レジをほかのタブでも開いていたので、そちらの内容に合わせました。\nこの画面で最後にした操作は入っていません。もう一度してください。");
+  };
+  useEffect(() => {
+    if (!AUTO_SAVE || DESK) return undefined;
+    let busy = false, more = false;
+    const look = async () => {
+      if (!canSave.current || document.visibilityState === "hidden") return;
+      if (busy) { more = true; return; }
+      busy = true;
+      try { do { more = false; if (await saveStale()) await rereadRef.current(); } while (more); } catch (e) { /* 次に見るときに、もう一度 */ }
+      busy = false;
+    };
+    document.addEventListener("visibilitychange", look); window.addEventListener("pageshow", look); window.addEventListener("focus", look);
+    if (saveTabs) saveTabs.onmessage = look;
+    return () => { document.removeEventListener("visibilitychange", look); window.removeEventListener("pageshow", look); window.removeEventListener("focus", look); if (saveTabs) saveTabs.onmessage = null; };
+  }, []);
   useEffect(() => {
     if (!AUTO_SAVE || !booted) return undefined;
     const t = setTimeout(() => saveNowRef.current(), 400);
@@ -8235,7 +8294,7 @@ export default function App() {
   }, [events, history, greetings, circles, activeEventId, booted]);
   useEffect(() => {
     if (!AUTO_SAVE) return undefined;
-    const now = () => saveNowRef.current();
+    const now = () => saveNowRef.current(true);
     const vis = () => { if (document.visibilityState === "hidden") now(); };
     document.addEventListener("visibilitychange", vis);
     window.addEventListener("pagehide", now);

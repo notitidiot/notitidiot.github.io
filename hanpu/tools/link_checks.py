@@ -285,6 +285,13 @@ async def run(pw, srv, pc, demo, ok, errs, home):
     pc.kill(); await pwait("PC につながりません", 30000); pc = G["pc"] = await Pc(home).open(pw); await asyncio.sleep(1.0); await click_text(ph, "つなぎ直す"); await pwait("PC へ渡す")
     ok("作り直したあとも、PC を開き直せば QR なしでつながる", True)
 
+    # ── PC の側だけが始め直したとき: iPhone が、返事の来ない相手を待ち続けない ──
+    t0 = time.time(); await pc.js("setTimeout(() => location.reload(), 50); return 1"); await pwait("PC につながりません", 30000); t1 = time.time() - t0
+    await pc.wait("document.querySelector('#root button')"); await asyncio.sleep(0.8); await click_text(ph, "つなぎ直す"); await pwait("PC へ渡す")
+    ok("PC の画面を読み込み直すと（F5 など）、iPhone にすぐ「つながりません」と出て、つなぎ直せる", t1 < 4 and len(pc.data()["history"]) == 8, round(t1, 1))
+    pc.kill(); pc = G["pc"] = await Pc(home).open(pw); await pwait("PC につながりません", 40000); await click_text(ph, "つなぎ直す"); await pwait("PC へ渡す")
+    ok("PC が急に落ちて、すぐ開き直しても、iPhone が切れたことに気付いて、つなぎ直せる", True)
+
     # ── 名前は同じだが、別の回のイベントを、別の端末から渡す: だまって混ぜずに聞く ──
     old = {"events": [{"id": 71, "name": "冬の即売会", "color": "#b83030", "date": "", "appDeadline": "", "submitDeadlines": [], "items": [{"id": 72, "name": "去年の新刊", "price": 600, "image": None, "stock": 8, "isNew": False, "isR18": False}], "bundles": [], "registerOrder": []}],
            "history": [{"id": 80 + i, "date": "2025/12/31", "time": f"1{i}:00", "eventId": 71, "total": 600, "cart": [{"id": 72, "name": "去年の新刊", "price": 600, "kind": "item", "qty": 1, "image": None}]} for i in range(2)], "greetings": [], "circles": [], "activeEventId": 71, "_v": 1}
@@ -323,6 +330,9 @@ async def run(pw, srv, pc, demo, ok, errs, home):
         while time.time() < end and alive(): await asyncio.sleep(0.1)
         gone = not alive()
     now = bool(pc.data()["events"][0].get("hiddenInCalendar")); ok("PC: × で閉じる直前の変更も保存されてから閉じる", gone and now != was, [gone, was, now])
+    try: await pwait("PC につながりません", 3000); said = True
+    except Exception: said = False
+    ok("PC を × で閉じると、つないでいた iPhone にすぐ「つながりません」と出る", said, (await text(ph))[-160:])
     ok("ブラウザの側でエラーが出ていない", not [x for x in errs if "Warning" not in x], errs[:3])
     await b.close()
 

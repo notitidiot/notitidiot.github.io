@@ -44,6 +44,8 @@ const SCAN: Duration = Duration::from_secs(4);
 /// つながりきらない相手を待つ時間と、同時に相手にする数
 const HANDSHAKE_MAX: Duration = Duration::from_secs(15);
 const CLIENTS_MAX: usize = 12;
+/// PC の側から切るときの知らせ
+const BYE: &[u8] = br#"{"bye":1}"#;
 
 /// 起動し直しても同じ物を使う（一度 QR を読んだ iPhone が、次から QR なしでつながるように）
 #[derive(Clone)]
@@ -237,7 +239,7 @@ impl Link {
             let _ = id.save(path);
         }
         let (tx, rx) = channel();
-        let mut hub = Hub { id: id.clone(), port, socks: HashMap::new(), tx: tx.clone(), clients: Vec::new(), next: 0, on: Box::new(on) };
+        let mut hub = Hub { id: id.clone(), port, socks: HashMap::new(), tx: tx.clone(), clients: Vec::new(), refused: VecDeque::new(), next: 0, on: Box::new(on) };
         for s in socks {
             hub.listen(s).map_err(|e| e.to_string())?;
         }
@@ -274,6 +276,8 @@ struct Client {
     /// iPhone 側の名前（ufrag）。同じ相手の二つ目の要求を見分ける
     peer: String,
     born: Instant,
+    /// 新しいつながりを始める知らせ（DTLS の ClientHello）が来たか
+    hello: bool,
     open: bool,
     out: VecDeque<Vec<u8>>,
     /// 先頭の知らせの、どこまで流したか
@@ -287,6 +291,9 @@ struct Hub {
     socks: HashMap<IpAddr, Sock>,
     tx: Sender<Cmd>,
     clients: Vec<Client>,
+    /// もう返事をしない相手（ufrag）。PC の側だけ始め直したとき、iPhone はまだつながっているつもりで話しかけてくる。
+    /// 返事をしてしまうと iPhone がいつまでも気付かないので、黙って、切れたことに気付いてもらう
+    refused: VecDeque<String>,
     next: u64,
     on: Box<dyn FnMut(Ev) + Send>,
 }
@@ -398,10 +405,25 @@ impl Hub {
             s.stop.store(true, Ordering::Relaxed);
         }
         for i in 0..self.clients.len() {
+            // つながっている相手には、閉じることを知らせてから切る（知らせの途中なら、続きに混ざるので送らない）
+            let c = &mut self.clients[i];
+            if c.open && c.sent == 0 {
+                c.out.clear();
+                c.push(BYE);
+                self.pump(i);
+            }
             self.clients[i].rtc.disconnect();
             self.pump(i);
         }
         self.sweep();
+    }
+
+    fn refuse(&mut self, peer: String) {
+        note(|| format!("refuse {peer}"));
+        self.refused.push_back(peer);
+        if self.refused.len() > 64 {
+            self.refused.pop_front();
+        }
     }
 
     fn take(&mut self, c: Cmd) -> bool {
@@ -414,10 +436,7 @@ impl Hub {
             }
             Cmd::Send(id, data) => {
                 if let Some(c) = self.clients.iter_mut().find(|c| c.id == id) {
-                    let mut m = Vec::with_capacity(data.len() + 4);
-                    m.extend_from_slice(&(data.len() as u32).to_be_bytes());
-                    m.extend_from_slice(&data);
-                    c.out.push_back(m);
+                    c.push(&data);
                 }
             }
             Cmd::Packet { local, from, data } => {
@@ -425,6 +444,16 @@ impl Hub {
                 let Ok(contents) = data.as_slice().try_into() else { return true };
                 let input = Input::Receive(Instant::now(), Receive { proto: Protocol::Udp, source: from, destination: local, contents });
                 if let Some(i) = self.clients.iter().position(|c| c.rtc.accepts(&input)) {
+                    // DTLS（先頭が 20〜63）。始める知らせ（22）より先に中身が届くのは、前のつながりの続きのつもりの相手
+                    let kind = data.first().copied().unwrap_or(0);
+                    if !self.clients[i].hello && (20..64).contains(&kind) {
+                        if kind != 22 {
+                            let c = self.clients.swap_remove(i);
+                            self.refuse(c.peer);
+                            return true;
+                        }
+                        self.clients[i].hello = true;
+                    }
                     if self.clients[i].rtc.handle_input(input).is_err() {
                         self.clients[i].rtc.disconnect();
                     }
@@ -455,7 +484,7 @@ impl Hub {
             if t == 0x0006 {
                 let (me, peer) = std::str::from_utf8(v).ok()?.split_once(':')?;
                 let ok = me == self.id.creds().ufrag && (4..=256).contains(&peer.len());
-                return (ok && !self.clients.iter().any(|c| c.peer == peer)).then(|| peer.to_string());
+                return (ok && !self.clients.iter().any(|c| c.peer == peer) && !self.refused.iter().any(|p| p == peer)).then(|| peer.to_string());
             }
             i += 4 + n.div_ceil(4) * 4;
         }
@@ -490,7 +519,7 @@ impl Hub {
         api.start_sctp(false);
         let cid = api.create_data_channel(ChannelConfig { label: "hanpu".into(), negotiated: Some(STREAM), ..Default::default() });
         self.next += 1;
-        Some(Client { id: self.next, rtc, cid, peer, born: now, open: false, out: VecDeque::new(), sent: 0, inbox: Vec::new() })
+        Some(Client { id: self.next, rtc, cid, peer, born: now, hello: false, open: false, out: VecDeque::new(), sent: 0, inbox: Vec::new() })
     }
 
     /// 出す物を全部出す。次に起こしてほしい時刻を返す
@@ -565,14 +594,18 @@ impl Hub {
 
     fn sweep(&mut self) {
         let now = Instant::now();
-        let mut gone = Vec::new();
+        let (mut gone, mut late) = (Vec::new(), Vec::new());
         self.clients.retain(|c| {
             let keep = c.rtc.is_alive() && (c.open || now - c.born < HANDSHAKE_MAX);
             if !keep && c.open {
                 gone.push(c.id);
             }
+            if !keep {
+                late.push(c.peer.clone());
+            }
             keep
         });
+        late.into_iter().for_each(|p| self.refuse(p));
         for id in gone {
             (self.on)(Ev::Close(id));
         }
@@ -580,6 +613,14 @@ impl Hub {
 }
 
 impl Client {
+    /// 知らせを、[長さ 4 バイト][中身] の形で送り待ちに入れる
+    fn push(&mut self, data: &[u8]) {
+        let mut m = Vec::with_capacity(data.len() + 4);
+        m.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        m.extend_from_slice(data);
+        self.out.push_back(m);
+    }
+
     /// 待っている知らせを、詰まらない範囲で流す。何か流したら true
     fn feed(&mut self) -> bool {
         let mut any = false;

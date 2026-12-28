@@ -185,7 +185,10 @@ fn link_start(app: AppHandle, share: State<'_, Share>) -> Result<LinkInfo, Strin
 /// 前に一度でもつないだことがあれば、受け口を開く（iPhone から QR なしでつながるように、アプリを開いたときに呼ぶ）
 #[tauri::command(async)]
 fn link_resume(app: AppHandle, share: State<'_, Share>) -> Result<Option<LinkInfo>, String> {
-    if Identity::load(&link_file(&app)?).is_some_and(|id| id.paired) {
+    // 画面だけを読み込み直したとき（F5 など）は、つないでいた相手を画面の側が忘れている。返事をする者がいなくなるので、切って、つなぎ直してもらう
+    let was = share.link.lock().map_err(text)?.take().is_some();
+    share.inbox.lock().map_err(text)?.clear();
+    if was || Identity::load(&link_file(&app)?).is_some_and(|id| id.paired) {
         link_start(app, share).map(Some)
     } else {
         Ok(None)

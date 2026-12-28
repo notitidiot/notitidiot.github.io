@@ -63,7 +63,25 @@ FIX = r"""
   const type = (sel, v, n = 0) => { const e = [...document.querySelectorAll(sel)].filter(on)[n]; Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(e, v); e.dispatchEvent(new Event('input', { bubbles:true })); };
   const io = (mode, f) => new Promise((res, rej) => { const r = open.call(indexedDB, 'doujin-register', 1); r.onupgradeneeded = () => r.result.createObjectStore('kv'); r.onerror = () => rej(r.error); r.onsuccess = () => { const t = r.result.transaction('kv', mode), q = f(t.objectStore('kv')); t.oncomplete = () => { r.result.close(); res(q.result); }; t.onerror = () => rej(t.error); }; });
   const saved = () => io('readonly', s => s.get('state'));
+  const sell = async (D, then) => {   // 新刊を 1 つ売り、売上が入ったその時に then をする（D: 画面）
+    const W = D.defaultView, see = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && !e.closest('[aria-hidden="true"]') && W.getComputedStyle(e).visibility !== 'hidden'; }, bs = () => [...D.querySelectorAll('button')].filter(see);
+    (await until(() => [...D.querySelectorAll('div,span')].filter(see).find(e => !e.children.length && e.textContent === '新刊'), '新刊')).closest('[style*="aspect-ratio"]').querySelector('button').click(); await nap(500);
+    if (!bs().some(b => lab(b) === '¥1,000')) { [...D.querySelectorAll('div')].filter(see).find(e => /^合計金額/.test(e.innerText) && W.getComputedStyle(e).cursor === 'pointer').click(); await nap(800); }
+    (await until(() => bs().find(b => lab(b) === '¥1,000'), '¥1,000')).click(); await nap(400); (await until(() => bs().find(b => lab(b) === '会計完了'), '会計完了')).click();
+    await new Promise(r => { const t = setInterval(() => { if (/合計金額\s*¥0(?!\d)/.test(D.body.innerText)) { clearInterval(t); then(); r(); } }, 5); });
+  };
+  const left = D => (/新刊\s*¥800\s*残(\d+)/.exec(D.body.innerText) || [])[1];
   try {
+    if (sessionStorage.step) {
+      const n = Number(sessionStorage.step); await until(() => leaf('新刊'), '新刊'); await nap(1500); let s = await saved();
+      await ok('会計のすぐあと（保存を待つあいだ）にページを離れても、その会計が残る', s.history.length === n + 1, [n, s.history.length]);
+      const f = document.createElement('iframe'); f.style.cssText = 'position:fixed;left:0;top:0;width:100%;height:100%;border:0;z-index:99999;background:#fff'; f.src = '/hanpu/plain/';
+      await new Promise(r => { f.onload = r; document.body.append(f); }); await nap(2000); await sell(f.contentDocument, () => {}); await nap(1500);
+      await ok('もう 1 つの画面（ほかのタブ）の会計が、こちらにも入る', left(document) === left(f.contentDocument) && left(document), [left(document), left(f.contentDocument)]);
+      f.remove(); await sell(document, () => {}); await nap(1500); s = await saved();
+      await ok('前から開いていたほうで会計しても、もう 1 つの画面の会計が消えない', s.history.length === n + 3, [n, s.history.length]);
+      delete sessionStorage.step; await say('done', ''); return;
+    }
     if (!sessionStorage.fixed) {
       await nap(1500); const c = document.createElement('canvas'); c.width = 240; c.height = 320; const g = c.getContext('2d'); for (let i = 0; i < 4000; i++) { g.fillStyle = 'hsl(' + (i * 7 % 360) + ' 60% 50%)'; g.fillRect(i * 37 % 240, i * 53 % 320, 9, 9); }
       const im = c.toDataURL('image/jpeg', .85), st = await (await fetch('/demo.json')).json(); st.events[0].items[0].image = im;
@@ -80,7 +98,7 @@ FIX = r"""
     await ok('サークルを新しく登録できる', s.circles.some(c => c.name === 'テスト堂'), s.circles.map(c => c.name));
     await press('商品'); await press('セット'); leaf('新刊セット').click(); await nap(1200); const row = [...document.querySelectorAll('div')].filter(e => on(e) && [...e.querySelectorAll('div')].some(d => !d.children.length && d.textContent === '既刊1') && e.querySelectorAll('button').length === 2).pop(); row.querySelectorAll('button')[1].click(); await nap(300); await press('戻る'); await nap(1500); s = await saved();
     await ok('セットの中身を変えて戻っても残る', s.events[0].bundles[0].components.length === 3, s.events[0].bundles[0].components); await say('shot', '5-fix');
-    location.hash = ''; await say('done', '');
+    await press('レジ'); sessionStorage.step = s.history.length; await sell(document, () => location.reload());
   } catch (e) { await say('shot', 'x-fix-failed'); await say('ng', String(e && e.message || e)); await say('done', ''); }
 })();
 """
@@ -96,6 +114,7 @@ class Web(http.server.SimpleHTTPRequestHandler):
         p = self.path.split("?")[0]
         if p in ("/drive.js", "/fix.js"): return self.reply(DRIVE if p == "/drive.js" else FIX, "text/javascript; charset=utf-8")
         if p == "/hanpu/fix/": return self.reply((HERE.parent / "index.html").read_text(encoding="utf-8").replace("<head>", '<head><base href="/hanpu/">', 1).replace("</body>", '<script src="/fix.js"></script></body>'), "text/html; charset=utf-8")
+        if p == "/hanpu/plain/": return self.reply((HERE.parent / "index.html").read_text(encoding="utf-8").replace("<head>", '<head><base href="/hanpu/">', 1), "text/html; charset=utf-8")
         if p == "/demo.json": return self.reply(json.dumps(demo()), "application/json")
         if p in ("/hanpu/", "/hanpu/index.html"):
             return self.reply((HERE.parent / "index.html").read_text(encoding="utf-8").replace("</body>", '<script src="/drive.js"></script></body>'), "text/html; charset=utf-8")

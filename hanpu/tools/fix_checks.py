@@ -177,6 +177,14 @@ async def _(a, ok):
     ok("保存: 保存できないときは、1 回だけ知らせる", len([d for d in a.dialogs if "保存できません" in d]) == 1, a.dialogs)
     await a.E("() => { window.__full = false; }"); await a.tile("本C"); await a.pay("¥1,000"); h = (await a.st(1500))["history"]; ok("保存: 保存できるようになったら、たまっていた分も残る", len(h) == 3, len(h))
 
+@test("すぐ離れる", ua=IPAD, w=1194, h=834)
+async def _(a, ok):   # 変わってから保存するまでの 0.4 秒のあいだに、ページを離れる
+    u, n = a.pg.url, []
+    for go in ("location.href = '" + u + "guide/'", "location.reload()"):
+        await a.tile("本A"); await a.click("¥1,000"); await a.E("() => { [...document.querySelectorAll('button')].find(b => b.innerText.trim()==='会計完了').click(); const t = setInterval(() => { if (!document.body.innerText.includes('カートが空です')) return; clearInterval(t); " + go + "; }, 4); }")
+        await a.pg.wait_for_timeout(1300); await a.pg.goto(u); await a.pg.wait_for_timeout(900); n.append(len((await a.st())["history"]))
+    ok("保存: 会計のすぐあとにページを離れても、その会計が残る", n == [1, 2], n)
+
 @test("書き出し", init="window.__rv = []; { const o = URL.revokeObjectURL; URL.revokeObjectURL = u => { window.__rv.push(performance.now()); o.call(URL, u); }; }")
 async def _(a, ok):
     for name, how in (("バックアップ", lambda: a.menu("バックアップ データ")), ("CSV", None)):
@@ -213,6 +221,35 @@ async def _(a, ok):
     await a.tab("イベント"); await a.E("() => [...document.querySelectorAll('[data-card-id=\"event-1\"]')][0].click()"); await a.pg.wait_for_timeout(900); i = a.pg.locator('input[placeholder="例: コミケ000"]'); await i.click(); await i.press("End")
     for _i in range(3): await i.press("Backspace")
     await a.click("閉じる"); n2 = (await a.ev())["name"]; ok("編集: 名前を空にしたまま閉じたら、元の名前に戻る", [n1, n2] == ["本A", "会場A"], [n1, n2])
+
+# ── 同じブラウザの 2 つのタブ ──
+NOBC = "delete window.BroadcastChannel;"   # ほかのタブからの知らせが届かないとき（止まっていたタブなど）と同じ状態にする
+REV = "() => new Promise(res => { const r = indexedDB.open('doujin-register', 1); r.onsuccess = () => { const q = r.result.transaction('kv').objectStore('kv').get('rev'); q.onsuccess = () => { r.result.close(); res(q.result); }; }; })"
+async def second(a, init=None):
+    pg = await a.ctx.new_page(); b = App(a.ctx, pg)
+    async def on_dialog(d): b.dialogs.append(d.message); await d.accept()
+    pg.on("dialog", on_dialog)
+    if init: await pg.add_init_script(init)
+    await pg.goto(a.pg.url); await pg.wait_for_timeout(1500); return b
+yen = lambda s: sorted(h["total"] for h in s["history"])
+@test("2 つのタブ", ua=IPAD, w=1194, h=834)
+async def _(a, ok):
+    b = await second(a); await b.tile("本A"); await b.pay("¥1,000"); await b.event("会場B"); await b.tile("紙X"); await b.pay("¥1,000"); await b.st()
+    t = await a.text(); ok("2 つのタブ: もう片方の会計が、すぐに入る（使っているイベントはそのまま）", "残9" in t and "本A" in t and "紙X" not in t, t[:200])
+    await a.tile("本B"); await a.pay("¥1,000"); s = await a.st(900); ok("2 つのタブ: 前から開いていたほうで会計しても、もう片方の会計が消えない", yen(s) == [100, 300, 500] and not a.dialogs + b.dialogs, [yen(s), a.dialogs, b.dialogs])
+    r = await a.E(REV); await a.pg.wait_for_timeout(2500); ok("2 つのタブ: 何もしていないのに、保存し合わない", await a.E(REV) == r)
+
+@test("止まっていたタブ", init=NOBC, ua=None, touch=False, w=1180, h=820)
+async def _(a, ok):
+    b = await second(a, NOBC); await b.tile("本A"); await b.pay("¥1,000"); await b.st(); was = "残9" in await a.text()
+    await a.E("() => window.dispatchEvent(new Event('focus'))"); await a.pg.wait_for_timeout(500); ok("止まっていたタブ: 戻ると、ほかのタブの会計が入る", not was and "残9" in await a.text(), was)
+    await a.tile("本B"); await a.pay("¥1,000"); s = await a.st(900); ok("止まっていたタブ: どちらの会計も残る", yen(s) == [300, 500], yen(s))
+    await b.tile("本C"); await b.pay("¥1,000"); s = await b.st(900); ok("止まっていたタブ: 知らないまま会計したら、前の会計を消さずに、もう一度するように知らせる", yen(s) == [300, 500] and any("ほかのタブ" in d for d in b.dialogs), [yen(s), b.dialogs])
+    await b.tile("本C"); await b.pay("¥1,000"); s = await b.st(900); ok("止まっていたタブ: もう一度した会計は残る", yen(s) == [300, 500, 800] and len(b.dialogs) == 1, [yen(s), b.dialogs])
+
+@test("時計の形", init="Date.prototype.toLocaleTimeString = () => '午後01:05'; Date.prototype.toLocaleDateString = () => 'R8/12/30';")
+async def _(a, ok):
+    await a.tile("本A"); await a.pay("¥1,000"); h = (await a.st(900))["history"][0]; ok("会計: 時刻と日付が、端末の設定に左右されない", re.fullmatch(r"\d\d:\d\d", h["time"]) and re.fullmatch(r"\d{4}/\d\d/\d\d", h["date"]), [h["time"], h["date"]])
 
 # ── カレンダー ──
 RED = """ym => { const vis = """ + VIS + """; const grids=[...document.querySelectorAll('div')].filter(e => vis(e) && e.style.gridTemplateColumns==='repeat(7, 1fr)' && e.children.length > 20);
