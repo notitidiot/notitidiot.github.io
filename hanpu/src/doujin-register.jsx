@@ -81,7 +81,7 @@ function saveTextFile(name, text, type) {
   const a = document.createElement("a");
   a.href = url; a.download = name;
   document.body.appendChild(a); a.click(); a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 4000);
+  setTimeout(() => URL.revokeObjectURL(url), 60000);   // すぐ消すと、保存の確認に答える前に中身が無くなることがある
 }
 // ファイルを選んでもらい、中身を文字で受け取る（先頭の BOM は外す）
 function pickTextFile(accept, onText) {
@@ -107,35 +107,54 @@ const SAVE_DB = "doujin-register", SAVE_STORE = "kv", SAVE_KEY = "state";
 let saveDb = null;
 function saveOpen() {
   if (saveDb) return saveDb;
-  saveDb = new Promise((res, rej) => {
+  const mine = saveDb = new Promise((res, rej) => {
     let r;
     try { r = indexedDB.open(SAVE_DB, 1); } catch (e) { rej(e); return; }
     r.onupgradeneeded = () => { try { r.result.createObjectStore(SAVE_STORE); } catch (e) { /* もうある */ } };
-    r.onsuccess = () => res(r.result);
+    r.onsuccess = () => {
+      const db = r.result, drop = () => { if (saveDb === mine) saveDb = null; };
+      db.onclose = drop; db.onversionchange = () => { db.close(); drop(); };
+      res(db);
+    };
     r.onerror = () => rej(r.error);
     r.onblocked = () => rej(new Error("blocked"));
   });
-  saveDb.catch(() => { saveDb = null; });
-  return saveDb;
+  mine.catch(() => { if (saveDb === mine) saveDb = null; });
+  return mine;
 }
+// 保存先に一つ頼む。iPhone では、裏に回っているあいだに接続が切れることがあるので、失敗したらつなぎ直して 2 回までやり直す。
+// stale: もう要らなくなったか（やり直すあいだに、もっと新しい保存が始まっていたら、そちらに任せる）
+async function saveTx(mode, run, stale) {
+  for (let i = 0; ; i++) {
+    let db = null;
+    try {
+      db = await saveOpen();
+      return await new Promise((res, rej) => {
+        const tx = db.transaction(SAVE_STORE, mode), q = run(tx.objectStore(SAVE_STORE));
+        tx.oncomplete = () => res(q.result);
+        tx.onerror = tx.onabort = () => rej(tx.error || q.error || new Error("abort"));
+      });
+    } catch (e) {
+      if (stale && stale()) return undefined;
+      if (i >= 2) throw e;
+      saveDb = null; try { if (db) db.close(); } catch (err) { /* もう切れている */ }
+      await new Promise(r => setTimeout(r, 250 * (i + 1)));
+    }
+  }
+}
+// 端末に保存する形・書き出すファイルの形: 商品の画像は取引ごとにも入っているので、同じ画像は 1 回だけにする（long。中では「@番号」で指す）。
+// そのまま書くと、売るほど大きくなって保存に時間がかかり、しまいには保存できなくなる。events などは元の場所に置く（前の版でも読めるように）
+const packSave = d => { const { body, long } = foldImages(d); return { ...body, long }; };
+const openSave = d => { if (!d || d.body || !Array.isArray(d.long)) return readFolded(d); const { long, ...body } = d; return unfoldImages({ body, long }); };
 function saveRead() {
-  if (DESK) return deskCall("data_read").then(b => { const t = new TextDecoder().decode(b); return t ? readFolded(JSON.parse(t)) : null; });
-  return saveOpen().then(db => new Promise((res, rej) => {
-    const q = db.transaction(SAVE_STORE, "readonly").objectStore(SAVE_STORE).get(SAVE_KEY);
-    q.onsuccess = () => res(q.result || null);
-    q.onerror = () => rej(q.error);
-  }));
+  if (DESK) return deskCall("data_read").then(b => { const t = new TextDecoder().decode(b); return t ? openSave(JSON.parse(t)) : null; });
+  return saveTx("readonly", st => st.get(SAVE_KEY)).then(d => openSave(d || null));
 }
-let deskSaving = Promise.resolve();
+let deskSaving = Promise.resolve(), saveNo = 0;
 function saveWrite(data) {
-  if (DESK) return deskSaving = deskSaving.catch(() => {}).then(() => deskCall("data_write", new TextEncoder().encode(JSON.stringify(foldImages(data)))));   // 同じ画像が取引ごとに入っているので、1 回だけ書く
-  return saveOpen().then(db => new Promise((res, rej) => {
-    const tx = db.transaction(SAVE_STORE, "readwrite");
-    tx.objectStore(SAVE_STORE).put(data, SAVE_KEY);
-    tx.oncomplete = () => res();
-    tx.onerror = () => rej(tx.error);
-    tx.onabort = () => rej(tx.error);
-  }));
+  if (DESK) return deskSaving = deskSaving.catch(() => {}).then(() => deskCall("data_write", new TextEncoder().encode(JSON.stringify(foldImages(data)))));
+  const no = ++saveNo;
+  return saveTx("readwrite", st => st.put(packSave(data), SAVE_KEY), () => no !== saveNo);
 }
 
 // 画面の高さ。スマホのブラウザ（Safari など）では 100vh がツールバーに隠れた部分まで含むため、
@@ -1034,7 +1053,8 @@ const loadImageScaled = (file, maxSide = 1600, q = 0.85) => new Promise((resolve
       const k = Math.min(1, maxSide / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
       const w = Math.max(1, Math.round(img.naturalWidth * k)), h = Math.max(1, Math.round(img.naturalHeight * k));
       const cv = document.createElement("canvas"); cv.width = w; cv.height = h;
-      cv.getContext("2d").drawImage(img, 0, 0, w, h);
+      const cx = cv.getContext("2d"); cx.fillStyle = "#fff"; cx.fillRect(0, 0, w, h);
+      cx.drawImage(img, 0, 0, w, h);
       resolve(cv.toDataURL("image/jpeg", q));
     };
     img.src = r.result;
@@ -1491,13 +1511,15 @@ function CropScreen({ src, onDone, onCancel, allowSquare }) {
     if (!el || !ready) return;
     let drag = null;
 
-    const pos = t => {
-      const r = el.getBoundingClientRect();
+    // 指とマウスで同じ（指のときは touches、マウスのときは出来事そのものに位置が入っている）
+    const pos = e => {
+      const r = el.getBoundingClientRect(), t = e.touches ? e.touches[0] : e;
       return { x: t.clientX - r.left, y: t.clientY - r.top };
     };
     const onStart = e => {
+      if (e.button) return;
       e.preventDefault();
-      const {x:px, y:py} = pos(e.touches[0]);
+      const {x:px, y:py} = pos(e);
       const c = cropRef.current;
       if (!c) return;
       const nearBR = Math.abs(px-(c.x+c.w))<36 && Math.abs(py-(c.y+c.h))<36;
@@ -1508,7 +1530,7 @@ function CropScreen({ src, onDone, onCancel, allowSquare }) {
     const onMove = e => {
       if (!drag || !drag.m) return;
       e.preventDefault();
-      const {x:px, y:py} = pos(e.touches[0]);
+      const {x:px, y:py} = pos(e);
       const {w:dw, h:dh} = dispRef.current;
       const d = drag; // capture
       if (d.m==='move')
@@ -1521,10 +1543,18 @@ function CropScreen({ src, onDone, onCancel, allowSquare }) {
     el.addEventListener('touchstart', onStart, { passive:false });
     el.addEventListener('touchmove',  onMove,  { passive:false });
     el.addEventListener('touchend',   onEnd,   { passive:false });
+    el.addEventListener('touchcancel', onEnd);
+    el.addEventListener('mousedown', onStart);
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onEnd);
     return () => {
       el.removeEventListener('touchstart', onStart);
       el.removeEventListener('touchmove',  onMove);
       el.removeEventListener('touchend',   onEnd);
+      el.removeEventListener('touchcancel', onEnd);
+      el.removeEventListener('mousedown', onStart);
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onEnd);
     };
   }, [ready]);
 
@@ -1533,7 +1563,8 @@ function CropScreen({ src, onDone, onCancel, allowSquare }) {
     const cv = canvasRef.current;
     const OUT = 480;
     cv.width = OUT; cv.height = Math.round(OUT / RATIO);
-    cv.getContext('2d').drawImage(
+    const cx = cv.getContext('2d'); cx.fillStyle = '#fff'; cx.fillRect(0, 0, cv.width, cv.height);   // JPEG にするので、透明な所は白にする（そのままだと黒くなる）
+    cx.drawImage(
       imgRef.current,
       crop.x/disp.scale, crop.y/disp.scale,
       crop.w/disp.scale, crop.h/disp.scale,
@@ -1567,7 +1598,7 @@ function CropScreen({ src, onDone, onCancel, allowSquare }) {
             padding:8 }}>
           <div style={{ position:'absolute', inset:8, overflow:'hidden', pointerEvents:'none' }}>
             <img ref={imgRef} src={src} alt="" onLoad={handleLoad}
-              style={{ display:'block', width:disp.w||'auto', height:disp.h||'auto',
+              style={{ display:'block', width:disp.w||'auto', height:disp.h||'auto', background:'#fff',
                 userSelect:'none', opacity:ready?1:0 }} />
           </div>
           {/* タッチ受付用の透明レイヤー */}
@@ -1640,7 +1671,7 @@ function CropScreen({ src, onDone, onCancel, allowSquare }) {
   );
 }
 
-function ImageUpload({ value, onChange, onRequestCrop }) {
+function ImageUpload({ value, mode, onChange, onRequestCrop }) {
   const ref = useRef();
 
   const onFile = e => {
@@ -1662,7 +1693,7 @@ function ImageUpload({ value, onChange, onRequestCrop }) {
           display:"flex", flexDirection:"column", alignItems:"center", justifyContent:"center",
           position:"relative" }}>
           {value ? (
-            <img src={value} alt="" style={{ width:"100%", height:"100%", objectFit:"cover" }} />
+            <img src={value} alt="" style={{ width:"100%", height:"100%", objectFit: mode === "square" ? "contain" : "cover" }} />
           ) : (
             <div style={{ textAlign:"center", color:C.muted, padding:10 }}>
               <div style={{ display:"flex",justifyContent:"center",marginBottom:4,color:C.muted }}><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg></div>
@@ -1775,7 +1806,9 @@ const STitle = ({ children, style }) => (
 const TWEET_TEMPLATE_KEY = "doujinPOS_tweetTemplate";
 const DEFAULT_TEMPLATE = `「{name}」完売しました！`;
 const getTweetTemplate = () => localStorage.getItem(TWEET_TEMPLATE_KEY) || DEFAULT_TEMPLATE;
-const applyTemplate = (tpl, name) => tpl.replace(/\{name\}/g, name);
+const applyTemplate = (tpl, name) => tpl.replace(/\{name\}/g, () => name);
+// X の文字数（全角は 1、半角は 0.5。140 まで）
+const postLength = t => Math.ceil(Array.from(t).reduce((n, ch) => { const c = ch.codePointAt(0); return n + (c <= 0x10FF || (c >= 0x2000 && c <= 0x200D) || (c >= 0x2010 && c <= 0x201F) || (c >= 0x2032 && c <= 0x2037) ? 1 : 2); }, 0) / 2);
 
 function TweetModal({ item, onClose }) {
   const itemName = item?.name || "";
@@ -1862,8 +1895,8 @@ function TweetModal({ item, onClose }) {
                 marginBottom:6, border:`1px solid ${C.border}`,
                 resize:"vertical", fontFamily:"inherit", outline:"none" }} />
             <div style={{ display:"flex", justifyContent:"flex-end", marginBottom:10 }}>
-              <span style={{ fontSize:fz(10), color: text.length > 280 ? C.danger : C.muted }}>
-                {text.length} / 280文字
+              <span style={{ fontSize:fz(10), color: postLength(text) > 140 ? C.danger : C.muted }}>
+                {postLength(text)} / 140文字
               </span>
             </div>
             <div style={{ display:"flex", gap:8 }}>
@@ -2034,7 +2067,7 @@ function PaymentDrawer({ total, onCheckout, cart, onChangeQty, onClearCart, bund
                   borderRadius:6, color:C.danger, cursor:"pointer", fontSize:fz(10), fontWeight:700, padding:"3px 10px" }}>選択クリア</button>
               </div>
               {cart.map((ci, ciIdx) => {
-                const canInc = ci.kind==="item" ? avail(ci.id) > 0 : !ci.components.some(c => avail(c.itemId) < c.qty);
+                const canInc = ci.kind==="item" ? avail(ci.id) > 0 : avail(`bundle-${ci.id}`) > 0 && !ci.components.some(c => avail(c.itemId) < c.qty);
                 const zero = ci.qty <= 0;
                 return (
                   <div key={`${ci.kind}-${ci.id}`} style={{ display:"flex", alignItems:"center", gap:8,
@@ -2209,6 +2242,8 @@ function PaymentPanel({ total, onCheckout, cartCount }) {
     return {...p,[d]:n};
   });
   const clear = () => setDenoms({});
+  const prevCount = useRef(cartCount);
+  useEffect(() => { if (prevCount.current && !cartCount) clear(); prevCount.current = cartCount; }, [cartCount]); // カートが空になったら、入れた金額も消す
   const checkoutRef = useRef(null);
   const [checking, setChecking] = useState(false);
   const doCheckout = () => {
@@ -2473,15 +2508,14 @@ const regGridGap = isWide => isWide ? 12 : 8;
 const regTileAspect = isWide => isWide ? "4/5" : "3/4";
 // レジに出す順番。保存された順番に、まだ入っていない単品・セットを後ろに足す（単品とセットは混ざる）
 function registerFullOrder(registerOrder, items, bundles) {
-  const order = Array.isArray(registerOrder) ? registerOrder : [];
-  const validOrder = order.filter(o =>
-    o.kind==="item" ? items.some(i=>i.id===o.id) : bundles.some(b=>b.id===o.id)
-  );
-  const missing = [
+  const all = [
     ...items.map(i=>({kind:"item",id:i.id})),
     ...bundles.map(b=>({kind:"bundle",id:b.id}))
-  ].filter(o => !validOrder.some(v=>v.kind===o.kind&&v.id===o.id));
-  return [...validOrder, ...missing];
+  ];
+  // もう無い商品と、同じ商品の 2 つ目は除く
+  const left = new Set(all.map(o => o.kind + o.id));
+  const validOrder = (Array.isArray(registerOrder) ? registerOrder : []).filter(o => left.delete(o.kind + o.id));
+  return [...validOrder, ...all.filter(o => left.has(o.kind + o.id))];
 }
 // レジの並びで、元の単品・セットのすぐ後ろに入れる（元が並びに入っていなければそのまま。そのときは元と一緒に後ろに足される）
 const insertAfterInOrder = (order, kind, afterId, id) => {
@@ -2507,6 +2541,18 @@ function RegisterTab({ items, bundles, onSale, isWide, isTabletPortrait, panelW 
   const [tweetItem, setTweetItem] = useState(null);
 
   useEffect(() => { if (resetSignal) setCart([]); }, [resetSignal]);
+  // 今のイベントに無い商品（イベントを切り替えた・消した・復元やリセットをしたとき）は、カートから外す
+  useLayoutEffect(() => {
+    setCart(p => {
+      let same = true; const next = [];
+      p.forEach(c => {
+        const x = (c.kind === "item" ? items : bundles).find(x => x.id === c.id);
+        if (x && x.name === c.name && x.image === c.image && (c.kind === "item" || x.components === c.components)) { next.push(c); return; }
+        same = false; if (x) next.push({ ...c, name:x.name, image:x.image, ...(c.kind === "bundle" ? { components:x.components } : null) });   // カートに入れたあとに直した名前・中身も合わせる（値段はもともと今の物を使う）
+      });
+      return same ? p : next;
+    });
+  }, [items, bundles]);
 
   // カートの在庫消費量を計算
   const usage = {};
@@ -2674,7 +2720,7 @@ function RegisterTab({ items, bundles, onSale, isWide, isTabletPortrait, panelW 
   );
 
   const CartList = () => (
-    <div style={{ flex:1, overflowY:"auto",
+    <div style={{ flex:1, overflowY:"auto", minHeight: isWide ? 100 : undefined,
       padding: isWide ? "8px 20px" : "0 12px 6px",
       borderTop: isWide ? "none" : `1px solid ${C.border}` }}>
       {cart.length === 0
@@ -2730,7 +2776,11 @@ function RegisterTab({ items, bundles, onSale, isWide, isTabletPortrait, panelW 
   );
 
   // 会計: 0個の行は売上に入れない。単価は会計した時点の値で記録する（取引の詳細に出す）
-  const onCheckout = () => { onSale(cart.filter(ci => ci.qty > 0).map(ci => ({ ...ci, price: livePrice(ci) })), total); setCart([]); };
+  const onCheckout = () => {
+    onSale(cart.filter(ci => ci.qty > 0).map(ci => ({ ...ci, price: livePrice(ci) })), total);
+    // 完了の表示が出ているあいだ（0.4 秒ほど）に押した、次のお客さんの分は残す
+    setCart(p => p.map(c => { const s = cart.find(x => x.kind === c.kind && x.id === c.id); return s ? { ...c, qty: c.qty - s.qty } : c; }).filter(c => c.qty > 0));
+  };
   const cartCount = cart.filter(ci => ci.qty > 0).length; // 0個の行は数えない
 
   // iPad レイアウト
@@ -2740,8 +2790,8 @@ function RegisterTab({ items, bundles, onSale, isWide, isTabletPortrait, panelW 
       <div style={{ flex:1, display:"flex", flexDirection:"column", overflow:"hidden", borderRight:`1px solid ${C.border}` }}>
         {gridSectionJsx}
       </div>
-      <div style={{ width:panelW, flexShrink:0, display:"flex", flexDirection:"column" }}>
-        <div style={{ padding:"13px 20px 8px", borderBottom:`1px solid ${C.border}` }}>
+      <div style={{ width:panelW, flexShrink:0, display:"flex", flexDirection:"column", overflowY:"auto" }}>
+        <div style={{ padding:"13px 20px 8px", borderBottom:`1px solid ${C.border}`, flexShrink:0 }}>
           <span style={{ color:C.muted, fontSize:fz(11), letterSpacing:"0.08em", fontWeight:700 }}>
             カート {cartCount > 0 && (
               <span style={{ color:C.accent }}>({cart.reduce((s,c)=>s+c.qty,0)}点)</span>
@@ -3078,6 +3128,16 @@ function ThumbTextEdit({ image, name, color, value, onChange, size = 48 }) {
 }
 const iconTextOf = v => Array.from(String(v || "").trim()).slice(0, TILE_TEXT_MAX).join("");
 
+// 数字だけの欄（値段・在庫）。日本語入力のまま打った全角の数字も受け取る。変換中の文字には触らず、確定したときに半角の数字にする
+const digitsOf = v => String(v).normalize("NFKC").replace(/[^0-9]/g, "");
+function NumInput({ value, onChange, ...rest }) {
+  const [typing, setTyping] = useState(null); // 変換中の文字
+  const done = v => { setTyping(null); onChange(digitsOf(v)); };
+  return <input inputMode="numeric" {...rest} value={typing ?? value}
+    onChange={e => { if (e.nativeEvent && e.nativeEvent.isComposing) setTyping(e.target.value); else done(e.target.value); }}
+    onCompositionEnd={e => done(e.currentTarget.value)} />;
+}
+
 // ── ITEM FORM ───────────────────────────────────────────────
 function ItemForm({ item, onSave, onBack, onRequestCrop, backLabel, genres, genreOps, genreCounts }) {
   const isEditing = !!item;
@@ -3087,12 +3147,12 @@ function ItemForm({ item, onSave, onBack, onRequestCrop, backLabel, genres, genr
     isNew:item?.isNew||false, isR18:item?.isR18||false,
     initialStock:item?.initialStock??null,
     color:item?.color || (item ? getPlaceholderGrad(item.name||"") : ITEM_COLORS[Date.now() % ITEM_COLORS.length]),
-    iconText:item?.iconText||"", genreId:item?.genreId??null,
+    iconText:item?.iconText||"", genreId:item?.genreId??null, imageMode:item?.imageMode||"rect",
   });
+  const name0 = useRef(item?.name||"");   // 開いたときの名前（空にして閉じたら、これに戻す）
   const cbRef = useRef({ onSave, onBack });
   useEffect(() => { cbRef.current = { onSave, onBack }; });
   const selfUpdating = useRef(false);
-  const numOnly = v => v.replace(/[^0-9]/g,"");
 
   const buildData = cur => {
     const stockVal = cur.stock==="" ? null : Number(cur.stock);
@@ -3101,7 +3161,7 @@ function ItemForm({ item, onSave, onBack, onRequestCrop, backLabel, genres, genr
       stock:stockVal, image:cur.image, isNew:cur.isNew, isR18:cur.isR18,
       initialStock: cur.initialStock !== null ? cur.initialStock : stockVal,
       color:cur.color||ITEM_COLORS[0],
-      iconText:iconTextOf(cur.iconText), genreId:cur.genreId ?? null,
+      iconText:iconTextOf(cur.iconText), genreId:cur.genreId ?? null, imageMode:cur.imageMode,
     };
   };
   const canSave = !!f.name;
@@ -3122,20 +3182,21 @@ function ItemForm({ item, onSave, onBack, onRequestCrop, backLabel, genres, genr
       isNew:item.isNew||false, isR18:item.isR18||false,
       initialStock:item.initialStock??null,
       color:item.color||getPlaceholderGrad(item.name||""),
-      iconText:item.iconText||"", genreId:item.genreId??null,
+      iconText:item.iconText||"", genreId:item.genreId??null, imageMode:item.imageMode||"rect",
     });
   }, [item]); // eslint-disable-line
 
-  const set = (k, v) => {
-    const next = {...f, [k]:v};
+  const put = patch => {
+    const next = {...f, ...patch};
     setF(next);
-    // 編集中かつ有効なら即座に反映
-    if (isEditing && next.name && next.price !== "") {
+    // 編集中なら即座に反映（値段は空欄なら 0 円）
+    if (isEditing) {
       selfUpdating.current = true;
-      cbRef.current.onSave(buildData(next));
+      cbRef.current.onSave(buildData({ ...next, name: next.name || name0.current }));
       setTimeout(() => { selfUpdating.current = false; }, 50);
     }
   };
+  const set = (k, v) => put({ [k]:v });
 
   const handleBack = () => {
     cbRef.current.onBack();
@@ -3160,7 +3221,7 @@ function ItemForm({ item, onSave, onBack, onRequestCrop, backLabel, genres, genr
       <div style={{ display:"flex", gap:10, alignItems:"stretch", marginBottom:12 }}>
         <div style={{ flex:1, minWidth:0, display:"flex", flexDirection:"column" }}>
           <label style={lStyleOf()}>商品画像</label>
-          <ImageUpload value={f.image} onChange={v => set("image",v)} onRequestCrop={onRequestCrop} />
+          <ImageUpload value={f.image} mode={f.imageMode} onChange={(v, m) => put({ image:v, imageMode:m||"rect" })} onRequestCrop={onRequestCrop} />
           {!f.image && (
             <div style={{ marginTop:"auto", paddingTop:6 }}>
               <div style={{ fontSize:fz(10), color:C.muted, marginBottom:4 }}>画像なし時の色</div>
@@ -3182,16 +3243,16 @@ function ItemForm({ item, onSave, onBack, onRequestCrop, backLabel, genres, genr
         <div style={{ flex:1, minWidth:0, display:"flex", flexDirection:"column", justifyContent:"space-between", gap:12 }}>
           <div>
           <label style={lStyleOf()}>価格（円）<span style={{ color:C.muted, fontSize:fz(11), marginLeft:4 }}>空欄=0円</span></label>
-          <input inputMode="numeric" value={f.price}
-            onChange={e => set("price", numOnly(e.target.value))}
+          <NumInput value={f.price}
+            onChange={v => set("price", v)}
             onBlur={() => touch("price")}
             onFocus={e => e.target.select()}
             placeholder="0" style={{ ...iStyleOf(), marginBottom:0 }} />
           </div>
           <div>
           <label style={lStyleOf()}>在庫数（空欄=無制限）</label>
-          <input inputMode="numeric" value={f.stock}
-            onChange={e => set("stock", numOnly(e.target.value))}
+          <NumInput value={f.stock}
+            onChange={v => set("stock", v)}
             
             onFocus={e => e.target.select()}
             placeholder="150" style={{ ...iStyleOf(), marginBottom:0 }} />
@@ -3269,14 +3330,14 @@ function BundleForm({ bundle, items, onSave, onBack, onRequestCrop, backLabel, g
     isNew:bundle?.isNew||false, isR18:bundle?.isR18||false,
     initialStock:bundle?.initialStock??null,
     color:bundle?.color || (bundle ? getPlaceholderGrad(bundle.name||"") : ITEM_COLORS[Date.now() % ITEM_COLORS.length]),
-    iconText:bundle?.iconText||"", genreId:bundle?.genreId??null,
+    iconText:bundle?.iconText||"", genreId:bundle?.genreId??null, imageMode:bundle?.imageMode||"rect",
   });
+  const name0 = useRef(bundle?.name||"");
   const [comps, setComps] = useState(initC);
   const cbRef = useRef({ onSave, onBack });
   useEffect(() => { cbRef.current = { onSave, onBack }; });
   const selfUpdating = useRef(false);
   const savedRef = useRef(false);
-  const numOnly = v => v.replace(/[^0-9]/g,"");
 
   // 外部からbundleが変更されたら同期
   useEffect(() => {
@@ -3289,7 +3350,7 @@ function BundleForm({ bundle, items, onSave, onBack, onRequestCrop, backLabel, g
       isNew:bundle.isNew||false, isR18:bundle.isR18||false,
       initialStock:bundle.initialStock??null,
       color:bundle.color||getPlaceholderGrad(bundle.name||""),
-      iconText:bundle.iconText||"", genreId:bundle.genreId??null,
+      iconText:bundle.iconText||"", genreId:bundle.genreId??null, imageMode:bundle.imageMode||"rect",
     });
     setComps(nextC);
   }, [bundle]); // eslint-disable-line
@@ -3321,28 +3382,20 @@ function BundleForm({ bundle, items, onSave, onBack, onRequestCrop, backLabel, g
       components:getCompList(curComps),
       initialStock: curF.initialStock !== null ? curF.initialStock : stockVal,
       color:curF.color||ITEM_COLORS[0],
-      iconText:iconTextOf(curF.iconText), genreId:curF.genreId ?? null,
+      iconText:iconTextOf(curF.iconText), genreId:curF.genreId ?? null, imageMode:curF.imageMode,
     };
   };
 
-  const set = (k, v) => {
-    const next = {...f, [k]:v};
-    setF(next);
-    if (isEditing && next.name && getCompList(comps).length >= 2) {
-      selfUpdating.current = true;
-      cbRef.current.onSave(buildData(next, comps));
-      setTimeout(() => { selfUpdating.current = false; }, 50);
-    }
+  // 編集中なら即座に反映（中身が 2 点に満たないあいだは、しない）
+  const saveNow = (nf, nc) => {
+    if (!isEditing || getCompList(nc).length < 2) return;
+    selfUpdating.current = true;
+    cbRef.current.onSave(buildData({ ...nf, name: nf.name || name0.current }, nc));
+    setTimeout(() => { selfUpdating.current = false; }, 50);
   };
-  const setComp = (id, qty) => {
-    const next = {...comps, [id]:qty};
-    setComps(next);
-    if (isEditing && f.name && getCompList(next).length >= 2) {
-      selfUpdating.current = true;
-      cbRef.current.onSave(buildData(f, next));
-      setTimeout(() => { selfUpdating.current = false; }, 50);
-    }
-  };
+  const put = patch => { const next = {...f, ...patch}; setF(next); saveNow(next, comps); };
+  const set = (k, v) => put({ [k]:v });
+  const setComp = (id, qty) => { const next = {...comps, [id]:qty}; setComps(next); saveNow(f, next); };
 
   const handleBack = () => {
     cbRef.current.onBack();
@@ -3367,7 +3420,7 @@ function BundleForm({ bundle, items, onSave, onBack, onRequestCrop, backLabel, g
       <div style={{ display:"flex", gap:10, alignItems:"stretch", marginBottom:12 }}>
         <div style={{ flex:1, minWidth:0, display:"flex", flexDirection:"column" }}>
           <label style={lStyleOf()}>セット画像</label>
-          <ImageUpload value={f.image} onChange={v => set("image",v)} onRequestCrop={onRequestCrop} />
+          <ImageUpload value={f.image} mode={f.imageMode} onChange={(v, m) => put({ image:v, imageMode:m||"rect" })} onRequestCrop={onRequestCrop} />
               {!f.image && (
                 <div style={{ marginTop:"auto", paddingTop:6 }}>
                   <div style={{ fontSize:fz(10), color:C.muted, marginBottom:4 }}>画像なし時の色</div>
@@ -3390,16 +3443,16 @@ function BundleForm({ bundle, items, onSave, onBack, onRequestCrop, backLabel, g
           <div>
           <label style={lStyleOf()}>セット価格</label>
           <div style={{ color:C.muted, fontSize:fz(11), fontWeight:700, marginBottom:4, marginTop:-4 }}>(空欄 = 合計 {fmt(calcPrice)})</div>
-          <input inputMode="numeric" value={f.priceOverride}
-            onChange={e => set("priceOverride", numOnly(e.target.value))}
+          <NumInput value={f.priceOverride}
+            onChange={v => set("priceOverride", v)}
             
             onFocus={e => e.target.select()}
             placeholder={String(calcPrice)} style={{ ...iStyleOf(), marginBottom:0 }} />
           </div>
           <div>
           <label style={lStyleOf()}>在庫数（空欄=無制限）</label>
-          <input inputMode="numeric" value={f.stock}
-            onChange={e => set("stock", numOnly(e.target.value))}
+          <NumInput value={f.stock}
+            onChange={v => set("stock", v)}
             
             onFocus={e => e.target.select()}
             placeholder="100" style={{ ...iStyleOf(), marginBottom:0 }} />
@@ -3445,19 +3498,14 @@ function BundleForm({ bundle, items, onSave, onBack, onRequestCrop, backLabel, g
                 <div style={{ color:C.muted, fontSize:fz(11) }}>{fmt(it.price)}</div>
               </div>
               <div style={{ display:"flex", alignItems:"center", gap:7 }}>
-                <button onClick={() => setComps(p => {
-                  const n=(p[it.id]||0)-1;
-                  if(n<=0){const{[it.id]:_,...r}=p;return r;}
-                  return {...p,[it.id]:n};
-                })} disabled={qty===0} style={{ width:28, height:28, borderRadius:"50%",
+                <button onClick={() => setComp(it.id, qty - 1)} disabled={qty===0} style={{ width:28, height:28, borderRadius:"50%",
                   background: qty>0 ? C.dangerDim : C.surface3, border:`1px solid ${qty>0 ? C.danger+"44" : C.border}`,
                   color: qty>0 ? C.danger : C.muted, cursor: qty>0 ? "pointer" : "not-allowed", fontSize:fz(17), fontWeight:700,
                   display:"flex", alignItems:"center", justifyContent:"center", padding:0 }}><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.8"><line x1="5" y1="12" x2="19" y2="12"/></svg></button>
                 <span style={{ color:qty>0?C.accent:C.muted, fontWeight:800, fontSize:fz(14),
                   minWidth:18, textAlign:"center" }}>{qty}</span>
                 <button onClick={() => {
-                  const maxQty = it.stock !== null ? it.stock : 999;
-                  setComps(p => ({ ...p, [it.id]: Math.min((p[it.id]||0)+1, maxQty) }));
+                  if (qty < (it.stock !== null ? it.stock : 999)) setComp(it.id, qty + 1);
                 }}
                   style={{ width:28, height:28, borderRadius:"50%",
                     background: (it.stock !== null && qty >= it.stock) ? C.surface3 : C.accentDim,
@@ -3595,9 +3643,9 @@ function ImportFromEventModal({ type, otherEvents, currentItems, currentBundles,
                   </div>
                 </div>
                 {isSel && (
-                  <input inputMode="numeric"
+                  <NumInput
                     value={stockOverrides[x.id] ?? (x.stock == null ? "" : String(x.stock))}
-                    onChange={e => setStockOverrides(p => ({ ...p, [x.id]: e.target.value.replace(/[^0-9]/g,"") }))}
+                    onChange={v => setStockOverrides(p => ({ ...p, [x.id]: v }))}
                     onClick={e => e.stopPropagation()}
                     placeholder="在庫数"
                     style={{ width:60, padding:"4px 7px", borderRadius:8,
@@ -4120,27 +4168,15 @@ function ItemsTab({ items, setItems, bundles, setBundles, otherEvents, isWide, i
   const setItemsWithOrder = (updater) => {
     const newItems = typeof updater === "function" ? updater(items) : updater;
     setItems(() => newItems);
-    // registerOrder内のitem順を同期
-    const newItemIds = newItems.map(i => i.id);
-    setRegisterOrder(order => {
-      if (!Array.isArray(order)) return order;
-      let itemPtr = 0;
-      return order.map(o =>
-        o.kind === "item" ? { kind:"item", id: newItemIds[itemPtr++] ?? o.id } : o
-      );
-    });
+    // registerOrder内のitem順を同期（もう無い商品の跡を除いてから、単品の場所に新しい順で入れ直す）
+    let n = 0;
+    setRegisterOrder(order => { n = 0; return registerFullOrder(order, newItems, bundles).map(o => o.kind === "item" ? { kind:"item", id: newItems[n++].id } : o); });
   };
   const setBundlesWithOrder = (updater) => {
     const newBundles = typeof updater === "function" ? updater(bundles) : updater;
     setBundles(() => newBundles);
-    const newBundleIds = newBundles.map(b => b.id);
-    setRegisterOrder(order => {
-      if (!Array.isArray(order)) return order;
-      let bundlePtr = 0;
-      return order.map(o =>
-        o.kind === "bundle" ? { kind:"bundle", id: newBundleIds[bundlePtr++] ?? o.id } : o
-      );
-    });
+    let n = 0;
+    setRegisterOrder(order => { n = 0; return registerFullOrder(order, items, newBundles).map(o => o.kind === "bundle" ? { kind:"bundle", id: newBundles[n++].id } : o); });
   };
   const { handleProps: dragItems, cardProps: dragItemCard, scopeProps: itemsScopeProps }   = useDragSort(items, setItemsWithOrder);
   const { handleProps: dragBundles, cardProps: dragBundleCard, scopeProps: bundlesScopeProps } = useDragSort(bundles, setBundlesWithOrder);
@@ -4500,11 +4536,7 @@ function SalesTab({ history, onDeleteTx, isWide, salesTab, setSalesTab, events }
     });
 
     const bom = "\uFEFF";
-    if (DESK) { saveTextFile(`売上_${ds}.csv`, bom + lines.join("\n")); return; }
-    const blob = new Blob([bom + lines.join("\n")], { type:"text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a"); a.href = url; a.download = `売上_${ds}.csv`;
-    a.click(); URL.revokeObjectURL(url);
+    saveTextFile(`売上_${ds}.csv`, bom + lines.join("\n"), "text/csv;charset=utf-8");
   };
 
   const bd = React.useMemo(() => {
@@ -4830,14 +4862,6 @@ function CircleForm({ circle, onSave, onBack, onRequestCrop }) {
     });
   };
   const canSave = f.name.trim();
-  const buildSave = () => ({
-    ...f,
-    submitDeadlines: [
-      { id: uid(), label: f.submitDeadline0Label||"入稿締切1", date: f.submitDeadline0Date||"" },
-      ...f.submitDeadlines
-    ].filter(s => s.date || s.label !== "入稿締切1"),
-  });
-  const imgRef = useRef();
 
   const handleCropDone = (dataUrl, mode) => {
     setF(p => {
@@ -4953,7 +4977,7 @@ function CircleForm({ circle, onSave, onBack, onRequestCrop }) {
           {isNew ? "サークルを登録" : "サークルを編集"}
         </span>
         {isNew ? (
-          <button onClick={() => { if(canSave) onSave(buildSave()); }} disabled={!canSave} style={{
+          <button onClick={() => { if(canSave) onSave(f); }} disabled={!canSave} style={{
             padding:"6px 14px", background: canSave ? C.accent : C.surface3,
             border:"none", borderRadius:8, color: canSave ? "#fff" : C.muted,
             fontSize:fz(13), fontWeight:800, cursor: canSave ? "pointer" : "not-allowed", flexShrink:0 }}>
@@ -5032,7 +5056,7 @@ function GreetingTab({ greetings, setGreetings, circles, setCircles, activeEvent
   };
   const saveCircle = (data, close=true) => {
     if (circleEdit === "new") { setCircles(p => [...p, { id:uid(), ...data }]); setCircleEdit(null); }
-    else setCircles(p => p.map(c => c.id===circleEdit.id ? { ...c, ...data } : c));
+    else setCircles(p => p.map(c => c.id===circleEdit.id ? { ...c, ...data, name: data.name.trim() ? data.name : circleEdit.name } : c));   // circleEdit: 編集画面を開いたときの物
     // 編集時はclose=falseでリアルタイム保存（閉じない）
   };
 
@@ -5069,7 +5093,7 @@ function GreetingTab({ greetings, setGreetings, circles, setCircles, activeEvent
         margin:`0 ${gpad - gOut}px 12px`, border:`1px solid ${C.border}`, boxShadow:"none", flexShrink:0 }}>
         <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center", marginBottom:10 }}>
           <span style={{ color:C.text, fontWeight:800, fontSize:fz(14) }}>挨拶回りチェック</span>
-          <span style={{ color:C.accent, fontWeight:800, fontSize:fz(14) }}>{done} / {greetings.length} 完了</span>
+          <span style={{ color:C.accent, fontWeight:800, fontSize:fz(14) }}>{done} / {evGreetings.length} 完了</span>
         </div>
         <div style={{ background:C.surface3, borderRadius:99, height:8, overflow:"hidden" }}>
           <div style={{ width:`${pct}%`, height:"100%",
@@ -5082,7 +5106,7 @@ function GreetingTab({ greetings, setGreetings, circles, setCircles, activeEvent
 
       {/* チェックリスト */}
       <PagedScroll page={greetPage} total={filteredG.length} onChange={setGreetPage} pad={[0, gIn, gpad]} style={{ flex:1, height:"auto" }}>
-        {greetings.length===0 && (
+        {evGreetings.length===0 && (
           <div style={{ textAlign:"center", color:C.muted, padding:"44px 0" }}>
             <div style={{ display:"flex",justifyContent:"center",marginBottom:12,color:C.muted }}><svg width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5"><path d="M18 8h1a4 4 0 0 1 0 8h-1"/><path d="M2 8h16v9a4 4 0 0 1-4 4H6a4 4 0 0 1-4-4V8z"/><line x1="6" y1="1" x2="6" y2="4"/><line x1="10" y1="1" x2="10" y2="4"/><line x1="14" y1="1" x2="14" y2="4"/></svg></div>
             <p style={{ fontSize:fz(13) }}>サークル帳から挨拶リストに追加してください</p>
@@ -5818,6 +5842,24 @@ function EventForm({ event, allEvents, onSave, onEdit, onBack, isEditing, onExpo
 
 // ── EVENTS CALENDAR VIEW ──────────────────────────────────────
 // onSetEventDate(id, kind, date): 既にあるイベントに、カレンダーで押した日を入れる（kind: "event" 開催日 / "app" 申込締切 / "submit" 入稿締切）
+// 日本の祝日（今の決まり）。y 年 m 月（0 始まり）の祝日の日付の集まりを返す
+const holidayCache = new Map();
+function getHolidays(y, m) {
+  if (!holidayCache.has(y)) {
+    const days = new Set(), key = d => d.getMonth() * 100 + d.getDate(), at = (mo, d) => new Date(y, mo, d);
+    const nth = (mo, n) => at(mo, 1 + (8 - at(mo, 1).getDay()) % 7 + (n - 1) * 7);   // その月の n 回目の月曜日
+    const sun = base => Math.floor(base + 0.242194 * (y - 1980) - Math.floor((y - 1980) / 4));   // 春分・秋分の日（2099 年まで合う）
+    const list = [at(0, 1), nth(0, 2), at(1, 11), at(1, 23), at(2, sun(20.8431)), at(3, 29), at(4, 3), at(4, 4), at(4, 5), nth(6, 3), at(7, 11), nth(8, 3), at(8, sun(23.2488)), nth(9, 2), at(10, 3), at(10, 23)];
+    list.forEach(d => days.add(key(d)));
+    list.forEach(d => {
+      if (d.getDay() === 0) { const n = new Date(d); do n.setDate(n.getDate() + 1); while (days.has(key(n))); days.add(key(n)); }   // 振替休日
+      const mid = new Date(d), end = new Date(d); mid.setDate(d.getDate() + 1); end.setDate(d.getDate() + 2);
+      if (list.some(x => key(x) === key(end)) && !days.has(key(mid)) && mid.getDay() !== 0) days.add(key(mid));   // 祝日にはさまれた日
+    });
+    holidayCache.set(y, days);
+  }
+  return new Set([...holidayCache.get(y)].filter(k => Math.floor(k / 100) === m).map(k => k % 100));
+}
 function EventsCalendar({ events, calendarType, isWide, onAddOnDate, onSetEventDate }) {
   const today = new Date(); today.setHours(0,0,0,0);
   const [viewDate, setViewDate] = useState(new Date(today.getFullYear(), today.getMonth(), 1));
@@ -5933,37 +5975,6 @@ function EventsCalendar({ events, calendarType, isWide, onAddOnDate, onSetEventD
 
   const toKey = (d) => d ? `${year}-${String(month+1).padStart(2,'0')}-${String(d).padStart(2,'0')}` : null;
   const todayKey = `${today.getFullYear()}-${String(today.getMonth()+1).padStart(2,"0")}-${String(today.getDate()).padStart(2,"0")}`;
-
-  // 祝日計算
-  const getHolidays = (y, m) => {
-    const h = new Set();
-    const add = (mo, d) => { if (mo === m) h.add(d); };
-    // 固定祝日
-    if (m===0)  { add(0,1); }
-    if (m===1)  { add(1,11); add(1,23); }
-    if (m===2)  { add(2,20); } // 春分（近似）
-    if (m===3)  { add(3,29); }
-    if (m===4)  { add(4,3); add(4,4); add(4,5); add(4,29); }
-    if (m===6)  { add(6,15); }
-    if (m===7)  { add(7,11); }
-    if (m===8)  { add(8,23); } // 秋分（近似）
-    if (m===9)  { add(9,14); }
-    if (m===10) { add(10,3); add(10,23); }
-    if (m===11) { add(11,23); }
-    // 成人の日（1月第2月曜）
-    if (m===0)  { let d=1; while(new Date(y,0,d).getDay()!==1) d++; h.add(d+7); }
-    // 海の日（7月第3月曜）
-    if (m===6)  { let d=1; while(new Date(y,6,d).getDay()!==1) d++; h.add(d+14); }
-    // 山の日が第2月曜に重なる場合は翌日（簡略）
-    // 敬老の日（9月第3月曜）
-    if (m===8)  { let d=1; while(new Date(y,8,d).getDay()!==1) d++; h.add(d+14); }
-    // スポーツの日（10月第2月曜）
-    if (m===9)  { let d=1; while(new Date(y,9,d).getDay()!==1) d++; h.add(d+7); }
-    // 振替休日: 祝日が日曜なら翌月曜
-    const arr = [...h];
-    arr.forEach(d => { if (new Date(y,m,d).getDay()===0) h.add(d+1); });
-    return h;
-  };
 
   // selectedDate のエントリを収集（全dateMark から）
   const allEntries = [];
@@ -6232,7 +6243,8 @@ function EventsCalendar({ events, calendarType, isWide, onAddOnDate, onSetEventD
             setDragX(0);
             setTimeout(() => setSnapping(false), 220);
           }
-        }}>
+        }}
+        onTouchCancel={() => { swipeStartX.current = null; setDragX(0); }}>
         <div style={{
           display:"flex", width:"300%", height:"100%",
           transform: `translateX(calc(-33.333% + ${dragX}px))`,
@@ -6241,7 +6253,7 @@ function EventsCalendar({ events, calendarType, isWide, onAddOnDate, onSetEventD
         }}>
           <div style={{ width:"33.333%", flexShrink:0, overflowY:"auto" }}>      {/* 日付グリッド */}
       {(() => {
-        const _y = year, _m = month-1;
+        const _d1 = new Date(year, month - 1, 1), _y = _d1.getFullYear(), _m = _d1.getMonth();
         const _fd = new Date(_y, _m, 1).getDay();
         const _dim = new Date(_y, _m+1, 0).getDate();
         const _cells = [];
@@ -6302,7 +6314,7 @@ function EventsCalendar({ events, calendarType, isWide, onAddOnDate, onSetEventD
       })()}</div>
           <div style={{ width:"33.333%", flexShrink:0, overflowY:"auto" }}>      {/* 日付グリッド */}
       {(() => {
-        const _y = year, _m = month;
+        const _d1 = new Date(year, month, 1), _y = _d1.getFullYear(), _m = _d1.getMonth();
         const _fd = new Date(_y, _m, 1).getDay();
         const _dim = new Date(_y, _m+1, 0).getDate();
         const _cells = [];
@@ -6363,7 +6375,7 @@ function EventsCalendar({ events, calendarType, isWide, onAddOnDate, onSetEventD
       })()}</div>
           <div style={{ width:"33.333%", flexShrink:0, overflowY:"auto" }}>      {/* 日付グリッド */}
       {(() => {
-        const _y = year, _m = month+1;
+        const _d1 = new Date(year, month + 1, 1), _y = _d1.getFullYear(), _m = _d1.getMonth();
         const _fd = new Date(_y, _m, 1).getDay();
         const _dim = new Date(_y, _m+1, 0).getDate();
         const _cells = [];
@@ -6494,7 +6506,7 @@ function EventsTab({ events, setEvents, activeEventId, setActiveEventId, isWide,
     setEvents(p => p.map(e => e.id===evId ? {...e, hiddenInCalendar:!e.hiddenInCalendar} : e));
   };
   const saveEdit = (ev, f) => {
-    setEvents(p => p.map(e => e.id===ev.id ? { ...e, ...f } : e));
+    setEvents(p => p.map(e => e.id===ev.id ? { ...e, ...f, name: f.name.trim() ? f.name : ev.name } : e));   // ev: 編集画面を開いたときの物
   };
   const uniqueCopyName = (base, names) => {
     const baseName = base.replace(/（コピー\d*）$/, "");
@@ -6981,14 +6993,31 @@ function twinOf(st, { gid, fresh, others, event }) {
   const l = st.events.filter(e => (fresh || !e.sync) && !others.includes(e.gid) && e.name === event.name && (!e.date || !event.date || e.date === event.date));
   return l.length === 1 ? l[0] : undefined;
 }
-// 相手から届いたイベントを入れる。返すのは { st, evId, added, newSales, lostSales } か、どちらの内容にするか聞くとき { ask:true, evId }。
+// 名前が同じだけの、別のイベントかもしれないか（毎回同じ名前を使っているなど）。まだ受け渡したことのない同じ名前のイベントで、
+// どちらにも売上があるのに、同じ取引が 1 つも無いとき。だまって合わせると、2 回分の売上が混ざってしまう
+function maybeOther(st, ev, p) {
+  if (ev.sync && !p.fresh && ev.gid === p.gid) return false;
+  const mine = eventSales(withGids(st, [ev.id]), ev.id), has = new Set(mine.flatMap(h => [h.gid, saleKey(h)]));
+  return mine.length > 0 && p.sales.length > 0 && !p.sales.some(h => has.has(h.gid) || has.has(saleKey(h)));
+}
+// 相手から届いたイベントを入れる。返すのは { st, evId, added, newSales, lostSales } か、聞くことがあるとき
+// { twin:true, evId }（同じ名前のイベントがある。same に "same" 合わせる / "apart" 別のイベントとして足す を入れて、もう一度）・
+// { ask:true, evId }（両方で内容を変えている。pick に、どちらの内容にするかを入れて、もう一度）。
 // as があれば、渡した側も目印を読み替える（渡した側のイベントが、この端末が前にほかの端末と受け渡した物と同じだったとき）
-function receiveEvent(st0, p, dev, pick) {
+function receiveEvent(st0, p, dev, pick, same) {
   let st = withGids(st0), ev = twinOf(st, p), as;
+  if (ev && !same && maybeOther(st, ev, p)) return { twin:true, evId:ev.id };
+  if (ev && same === "apart") {
+    if (ev.gid === p.gid) {   // 前の版で作った物は、名前などから決めた目印が同じになることがある。まだ受け渡したことのない方を付け直す
+      const m = new Map([[p.gid, newGid()]]);
+      if (p.fresh) { as = m; p = renamePack(p, m); } else st = renameEvent(st, ev.id, m);
+    }
+    ev = undefined;
+  }
   if (!ev) {
     const blank = st.events.length === 1 && isBlankEvent(st, st.events[0]);
     const s2 = unpackEvent(blank ? { ...st, events:[] } : st, null, p, dev, [p.v]);
-    return { st:s2, evId:s2.events[s2.events.length - 1].id, added:true, newSales:p.sales.length, lostSales:0 };
+    return { st:s2, evId:s2.events[s2.events.length - 1].id, added:true, newSales:p.sales.length, lostSales:0, ...(as ? { as:Object.fromEntries(as) } : null) };
   }
   const id = ev.id, mineOf = () => { ev = st.events.find(e => e.id === id); return packEvent(st, ev, dev); };
   st = withGids(st, [id]); let mine = mineOf();
@@ -7230,15 +7259,18 @@ const doneWord = r => [r.newSales > 0 && `売上 +${r.newSales}件`, r.lostSales
 const shortDate = d => d ? `${Number(d.slice(5, 7))}/${Number(d.slice(8, 10))}` : "";
 const CIRCLES = "circles";
 
-// どちらの内容にするか（両方で変えているとき）
-function PickSide({ name, here, onPick }) {
+// どちらの内容にするか（両方で変えているとき）・同じ名前のイベントを合わせるか（twin）
+function PickSide({ name, here, twin, onPick }) {
+  const q = twin
+    ? { text:`「${name}」は PC と ${here} の両方にあり、売上が別々です。\n同じイベントとして合わせますか？`, sub:"別の回のイベントなら「分ける」", list:[["合わせる", "same", true], ["分ける", "apart", true]] }
+    : { text:`「${name}」は両方で内容を変えています。\nどちらの内容にしますか？`, sub:"売上は、どちらを選んでも両方の分が残ります", list:[[here, "here", true], ["PC", "pc", true]] };
   const btn = (label, v, main) => <button key={v || "x"} onClick={() => onPick(v)} style={{ ...linkBtn(main), flex:1, width:"auto", padding:"0 4px", fontSize:fz(13) }}>{label}</button>;
   return (
     <div style={{ position:"fixed", inset:0, zIndex:9750, background:"rgba(0,0,0,0.45)", display:"flex", alignItems:"center", justifyContent:"center", padding:20 }} onClick={e => { e.stopPropagation(); onPick(null); }}>
       <div role="alertdialog" onClick={e => e.stopPropagation()} style={{ background:C.surface, borderRadius:18, padding:"22px 20px 20px", maxWidth:340, width:"100%", border:`1px solid ${C.border}`, boxSizing:"border-box" }}>
-        <p style={{ color:C.text, fontSize:fz(14), fontWeight:700, textAlign:"center", lineHeight:1.7, margin:"0 0 6px", whiteSpace:"pre-line" }}>{`「${name}」は両方で内容を変えています。\nどちらの内容にしますか？`}</p>
-        <div style={{ color:C.muted, fontSize:fz(12), textAlign:"center", lineHeight:1.6, marginBottom:16 }}>売上は、どちらを選んでも両方の分が残ります</div>
-        <div style={{ display:"flex", gap:8 }}>{[btn(here, "here", true), btn("PC", "pc", true), btn("キャンセル", null, false)]}</div>
+        <p style={{ color:C.text, fontSize:fz(14), fontWeight:700, textAlign:"center", lineHeight:1.7, margin:"0 0 6px", whiteSpace:"pre-line" }}>{q.text}</p>
+        <div style={{ color:C.muted, fontSize:fz(12), textAlign:"center", lineHeight:1.6, marginBottom:16 }}>{q.sub}</div>
+        <div style={{ display:"flex", gap:8 }}>{[...q.list.map(x => btn(...x)), btn("キャンセル", null, false)]}</div>
       </div>
     </div>
   );
@@ -7302,7 +7334,7 @@ function PcSheet({ first, onClose }) {
   const checked = r => done[r.key] === undefined && (off[r.key] === undefined ? r.words.length > 0 : off[r.key]);
   const todo = rows.filter(checked);
   const ask = m => link.current ? link.current.ask(m) : Promise.reject(new Error("closed"));
-  const choose = name => new Promise(ok => setPick({ name, ok }));
+  const choose = (name, twin) => new Promise(ok => setPick({ name, twin, ok }));
 
   const runOne = async r => {
     if (r.key === CIRCLES) {
@@ -7319,14 +7351,16 @@ function PcSheet({ first, onClose }) {
     }
     if (give) {
       const p = takeOut(r.lid); if (!p) return null;
-      const ev = foldImages(p); let a = await ask({ t:"put", ev });
-      if (a.ask) { const s = await choose(r.name); if (!s) return null; a = await ask({ t:"put", ev, pick: s === "here" ? "theirs" : "mine" }); }
+      const ev = foldImages(p); let same, a = await ask({ t:"put", ev, twin:true });   // twin: この端末は「同じ名前のイベント」を聞ける
+      if (a.twin) { same = await choose(r.name, true); if (!same) return null; a = await ask({ t:"put", ev, same }); }
+      if (a.ask) { const s = await choose(r.name); if (!s) return null; a = await ask({ t:"put", ev, same, pick: s === "here" ? "theirs" : "mine" }); }
       shareStore.set(markShared(shareStore.get(), p, a.r.as));
       return doneWord(a.r);
     }
     const p = unfoldImages((await ask({ t:"get", lid:r.lid })).ev);
-    let a = receiveEvent(shareStore.get(), p, deviceId());
-    if (a.ask) { const s = await choose(r.name); if (!s) return null; a = receiveEvent(shareStore.get(), p, deviceId(), s === "here" ? "mine" : "theirs"); }
+    let same, a = receiveEvent(shareStore.get(), p, deviceId());
+    if (a.twin) { same = await choose(r.name, true); if (!same) return null; a = receiveEvent(shareStore.get(), p, deviceId(), undefined, same); }
+    if (a.ask) { const s = await choose(r.name); if (!s) return null; a = receiveEvent(shareStore.get(), p, deviceId(), s === "here" ? "mine" : "theirs", same); }
     shareStore.set(a.st);
     await ask({ t:"got", lid:r.lid, as:a.as });
     return doneWord(a);
@@ -7394,7 +7428,7 @@ function PcSheet({ first, onClose }) {
           </button>
         </>
       )}
-      {pick && <PickSide name={pick.name} here={here} onPick={v => { const ok = pick.ok; setPick(null); ok(v); }} />}
+      {pick && <PickSide name={pick.name} twin={pick.twin} here={here} onPick={v => { const ok = pick.ok; setPick(null); ok(v); }} />}
     </InfoSheet>
   );
 }
@@ -7438,8 +7472,8 @@ async function deskAnswer(client, m, note) {
   if (m.t === "put") {
     const p = unfoldImages(m.ev);
     if (!client.kept) { client.kept = true; await deskCall("data_keep").catch(() => {}); }   // 受け取る前のデータを、控えに取っておく
-    const r = receiveEvent(shareStore.get(), p, deviceId(), m.pick);
-    if (r.ask) return { ask:true };
+    const r = receiveEvent(shareStore.get(), p, deviceId(), m.pick, m.same || (m.twin ? undefined : "same"));
+    if (r.twin || r.ask) return r.twin ? { twin:true } : { ask:true };
     shareStore.set(r.st);
     note.log({ name:p.event.name, word:doneWord(r) || "受け取りました", evId:p.sales.length ? r.evId : null, from:client.name });
     return { r:{ added:r.added, newSales:r.newSales, lostSales:r.lostSales, as:r.as } };
@@ -7555,11 +7589,15 @@ function AppMenu({ isDark, setIsDark, actionMode, setActionMode, onGuide, onShar
   const holdEnd = () => clearTimeout(hold.current);
   const [noSleep, setNoSleep] = useState(false);
   useEffect(() => {
-    let wakeLock = null;
-    const req = async () => { try { wakeLock = await navigator.wakeLock?.request("screen"); } catch(e){} };
-    const rel = () => { try { wakeLock?.release(); } catch(e){} wakeLock = null; };
-    if (noSleep) req(); else rel();
-    return rel;
+    if (!noSleep) return undefined;
+    let lock = null, on = true;
+    // 裏に回ると端末の側で切れるので、戻ったときに付け直す
+    const req = async () => {
+      if (document.visibilityState !== "visible" || (lock && !lock.released)) return;
+      try { const l = await navigator.wakeLock?.request("screen"); if (on) lock = l; else l?.release(); } catch(e) { /* 使えない端末 */ }
+    };
+    req(); document.addEventListener("visibilitychange", req);
+    return () => { on = false; document.removeEventListener("visibilitychange", req); try { lock?.release(); } catch(e) { /* もう切れている */ } };
   }, [noSleep]);
   const close = () => setOpen(false);
   const chev = <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke={C.muted} strokeWidth="2.2"><polyline points="9 18 15 12 9 6"/></svg>;
@@ -7594,7 +7632,7 @@ function AppMenu({ isDark, setIsDark, actionMode, setActionMode, onGuide, onShar
       style={{ position:"fixed", inset:0, zIndex:9800, pointerEvents: open ? "auto" : "none",
         visibility: open ? "visible" : "hidden", transition: open ? "none" : "visibility 0s linear 0.2s" }}>
       <div style={{ position:"absolute", inset:0, background:"rgba(0,0,0,0.5)", opacity: open ? 1 : 0, transition:"opacity 0.15s ease" }} />
-      <div style={{ position:"absolute", top:0, left:0, right:0, background:C.surface,
+      <div style={{ position:"absolute", top:0, left:0, right:0, maxHeight:"100%", overflowY:"auto", boxSizing:"border-box", background:C.surface,
         borderRadius:"0 0 20px 20px", borderBottom:`1px solid ${C.border}`,
         transform: open ? "none" : "translateY(-100%)", transition:"transform 0.2s cubic-bezier(0.2,0,0,1)", padding:"calc(16px + env(safe-area-inset-top)) 0 20px" }}
         onClick={e => e.stopPropagation()}>
@@ -7856,22 +7894,27 @@ export default function App() {
   // 自動保存: 開いたときに前のデータを読み終わるまでは何も描かない（最初の状態が一瞬出ないように）。
   // 読めなかったときは最初の状態で始め、このあいだは保存しない（読めなかったデータを上書きしないように）
   const [booted, setBooted] = useState(!AUTO_SAVE);
+  const [waiting, setWaiting] = useState(0); // 読み込みに時間がかかっているとき: 1 知らせを出す / 2 開き直すボタンも出す
   const canSave = useRef(false);
   const restoreRef = useRef(null);
   useEffect(() => {
     if (!AUTO_SAVE) return undefined;
-    let settled = false;
-    const timer = setTimeout(() => { if (!settled) { settled = true; setBooted(true); } }, DESK ? 60000 : 4000);
+    let alive = true;
+    const slow = setTimeout(() => setWaiting(1), 1500), stuck = setTimeout(() => setWaiting(2), 12000);
+    const end = () => { clearTimeout(slow); clearTimeout(stuck); };
     saveRead().then(d => {
-      if (settled) return;
-      settled = true; clearTimeout(timer);
+      if (!alive) return;
       // 保存したデータがあれば戻す。初めて開いたときは、売上なしで始める
       if (restoreRef.current) restoreRef.current(d && Array.isArray(d.events) && d.events.length ? d : null);
       canSave.current = true;
       setBooted(true);
-    }, () => { if (!settled) { settled = true; clearTimeout(timer); setBooted(true); if (DESK) alert("保存してあるデータを読み込めませんでした。\n頒布レジを閉じて、もう一度開いてください。"); } });
+    }).catch(() => {
+      if (!alive) return;
+      setBooted(true);
+      alert("保存してあるデータを読み込めませんでした。\n頒布レジを閉じて、もう一度開いてください。\n（このまま使うと、入れたデータは保存されません）");
+    }).finally(end);
     try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {}); } catch (e) { /* 使えなくても続ける */ }
-    return () => clearTimeout(timer);
+    return () => { alive = false; end(); };
   }, []);
   useEffect(() => {
     const s = document.createElement('style');
@@ -7969,18 +8012,19 @@ export default function App() {
   };
   const width  = useWinWidth();
   const { w: winW, h: winH } = useWinSize();
-  // タブレット（iPad の縦・横）: 幅700以上かつ高さ600以上
-  const isWide = winW >= 700 && winH >= 600;
+  // タブレット（iPad の縦・横）: 幅700以上かつ高さ600以上。マウスで使う画面（PC）は、窓が低くてもこちら
+  const isWide = winW >= 700 && (winH >= 600 || FINE_POINTER);
   const isTabletPortrait = isWide && winH > winW;
   FS = isWide ? 1.15 : 1;
   // スマホ横向き: 幅600以上かつ高さ600未満
-  const isLandscape = winW >= 600 && winH < 600;
+  const isLandscape = winW >= 600 && winH < 600 && !FINE_POINTER;
   // 横画面（iPad の横向き・スマホの横向き）では、単品・セットの一覧を2列にする
   const listTwoCol = (isWide && !isTabletPortrait) || isLandscape;
   // iPad のレジの右側（カート）の幅。並び順のパネル表示もこの分をあけて、レジと同じ並びに見せる
   const regPanelW = isTabletPortrait ? (winW < 800 ? 300 : 320) : 340;
 
   const activeEvent = events.find(e => e.id === activeEventId) || events[0];
+  useEffect(() => { setItemsEditTarget(null); setItemsEditing(null); }, [activeEventId]); // 前のイベントの商品の編集画面は閉じる
   const eventsRef = useRef(events); eventsRef.current = events; // 会計のときに今の在庫を読む
   const items   = activeEvent.items;
   const bundles = activeEvent.bundles;
@@ -8178,7 +8222,12 @@ export default function App() {
   };
   // 変わったら少し待ってから保存する。閉じる・裏に回るときはすぐ保存する
   const saveNowRef = useRef(null);
-  saveNowRef.current = () => canSave.current ? saveWrite({ events, history, greetings, circles, activeEventId, _v:1 }).catch(() => {}) : Promise.resolve();
+  const saveFailed = useRef(false); // もう知らせたか（保存できるようになったら戻す）
+  saveNowRef.current = () => canSave.current ? saveWrite({ events, history, greetings, circles, activeEventId, _v:1 }).then(() => { saveFailed.current = false; }, () => {
+    if (saveFailed.current) return;
+    saveFailed.current = true;
+    alert("データを保存できません。端末の空き容量を確かめてください。\nこのまま閉じると、最後のほうの変更が消えます。メニューの「バックアップ」で書き出しておいてください。");
+  }) : Promise.resolve();
   useEffect(() => {
     if (!AUTO_SAVE || !booted) return undefined;
     const t = setTimeout(() => saveNowRef.current(), 400);
@@ -8203,14 +8252,7 @@ export default function App() {
     const all = withGids(shareStore.get(), backupRef.current.events.map(e => e.id), true); shareStore.set(all);
     const { events, history, greetings, circles } = all;
     // 先頭に BOM を付けて、どのアプリで開いても日本語が化けないようにする
-    const data = "﻿" + JSON.stringify({ events, history, greetings, circles, _v:1 }, null, 2);
-    const file = `doujin-register-backup-${ymdToday()}.json`;
-    if (DESK) { saveTextFile(file, data); return; }
-    const blob = new Blob([data], { type:"application/json;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url; a.download = file;
-    a.click(); URL.revokeObjectURL(url);
+    saveTextFile(`doujin-register-backup-${ymdToday()}.json`, "\uFEFF" + JSON.stringify(packSave({ events, history, greetings, circles, _v:1 }), null, 2), "application/json;charset=utf-8");
   }, []);
   // イベントごとのファイル: そのイベントの商品・セット・売上・挨拶リストと、挨拶リストのサークル
   // 読み込むときは番号を付け直して、今のデータに足す（今あるイベントは変えない。同じサークルはサークル帳のものを使う）
@@ -8254,12 +8296,12 @@ export default function App() {
     const data = { kind:"hanpu-event", _v:1, event: ev,
       history: history.filter(h => (h.eventId ?? FIRST_EVENT_ID) === evId),
       greetings: grs, circles: circles.filter(c => cids.has(c.id)) };
-    saveTextFile(`doujin-register-event-${safeFileName(ev.name)}-${ymdToday()}.json`, "\uFEFF" + JSON.stringify(data, null, 2), "application/json;charset=utf-8");
+    saveTextFile(`doujin-register-event-${safeFileName(ev.name)}-${ymdToday()}.json`, "\uFEFF" + JSON.stringify(packSave(data), null, 2), "application/json;charset=utf-8");
   }, []);
   const importEvent = useCallback(done => {
     pickTextFile(".json,application/json", text => {
       let data;
-      try { data = JSON.parse(text); } catch (e) { alert("読み込みに失敗しました"); return; }
+      try { data = openSave(JSON.parse(text)); } catch (e) { alert("読み込みに失敗しました"); return; }
       if (data && data.kind === "hanpu-event" && data.event) { importEventData(data); if (done) done(); return; }
       alert(data && Array.isArray(data.events) ? "全体のバックアップのファイルです。メニューの「バックアップから復元」で読み込んでください" : "読み込みに失敗しました");
     });
@@ -8272,10 +8314,11 @@ export default function App() {
       const reader = new FileReader();
       reader.onload = re => {
         try {
-          const data = readFolded(JSON.parse(String(re.target.result).replace(/^﻿/, "")));
+          const data = openSave(JSON.parse(String(re.target.result).replace(/^\uFEFF/, "")));
           if (data && data.kind === "hanpu-event" && data.event) { importEventData(data); return; }   // イベントのファイルなら、そのイベントを足す
+          if (!Array.isArray(data.events) || !data.events.length) throw new Error("not a backup");
           bumpUid(data);
-          if (data.events) setEvents(fixLostSets(data.events));
+          setEvents(fixLostSets(data.events));
           if (data.history) { const ev0 = data.events?.[0]?.id ?? FIRST_EVENT_ID; setHistory(data.history.map(h => h.eventId == null ? { ...h, eventId: ev0 } : h)); }
           if (data.greetings) setGreetings(data.greetings);
           if (data.circles) setCircles(data.circles);
@@ -8430,7 +8473,13 @@ export default function App() {
       </>
     );
 
-  if (!booted) return <div style={{ width:"100%", height:APP_VH, background:C.bg }} />;
+  if (!booted) return (
+    <div style={{ width:"100%", height:APP_VH, background:C.bg, display:"flex", flexDirection:"column", alignItems:"center", justifyContent:"center", gap:14,
+      color:C.sub, fontSize:14, fontWeight:700, fontFamily:"'Hiragino Sans','Yu Gothic','Meiryo',sans-serif" }}>
+      {waiting > 0 && "データを読み込んでいます…"}
+      {waiting > 1 && <SmBtn onClick={() => location.reload()}>開き直す</SmBtn>}
+    </div>
+  );
   return (
     <div style={{ width:"100%", height:APP_VH, background:C.bg, color:C.text,
       display:"flex", flexDirection:"column", boxSizing:"border-box",
@@ -8457,7 +8506,7 @@ export default function App() {
           boxShadow:"none" }}>
           <button onClick={openAppMenu}
             style={{ color:C.text, fontSize:fz(15), fontWeight:800, background:"none", border:"none",
-              cursor:"pointer", padding:"4px 0", display:"flex", alignItems:"center", gap:7, flexShrink:0 }}>
+              cursor:"pointer", padding:"4px 0", display:"flex", alignItems:"center", gap:7, flexShrink:0, whiteSpace:"nowrap" }}>
             頒布レジ
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
               <line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/>
@@ -8496,11 +8545,11 @@ export default function App() {
           {!isWide && !isLandscape && (
             <div style={{ background:C.surface, padding:"calc(11px + env(safe-area-inset-top)) 16px 11px",
               borderBottom:`1px solid ${C.border}`, flexShrink:0,
-              display:"flex", alignItems:"center", justifyContent:"space-between",
+              display:"flex", alignItems:"center", justifyContent:"space-between", gap:12,
               boxShadow:"none" }}>
               <button onClick={openAppMenu}
                 style={{ fontSize:fz(15), fontWeight:800, color:C.text, background:"none", border:"none",
-                  cursor:"pointer", padding:"2px 0", display:"flex", alignItems:"center", gap:6 }}>
+                  cursor:"pointer", padding:"2px 0", display:"flex", alignItems:"center", gap:6, flexShrink:0, whiteSpace:"nowrap" }}>
                 頒布レジ
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
                   <line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/>
@@ -8567,7 +8616,7 @@ export default function App() {
             const editBundle = itemsEditTarget.type==="bundle" ? bundles.find(b=>b.id===itemsEditTarget.id) : null;
             return (
               <>
-                {registerEditCrop && <CropScreen src={registerEditCrop.src} onDone={(url,mode)=>{registerEditCrop.onDone(url,mode);setRegisterEditCrop(null);}} onCancel={() => setRegisterEditCrop(null)} />}
+                {registerEditCrop && <CropScreen src={registerEditCrop.src} onDone={(url,mode)=>{registerEditCrop.onDone(url,mode);setRegisterEditCrop(null);}} onCancel={() => setRegisterEditCrop(null)} allowSquare={!!registerEditCrop.allowSquare} />}
                 <div onClick={() => { setItemsEditTarget(null); }}
                   style={{ position:"absolute", inset:0, zIndex:50 }}>
                   {/* 背景ぼかし: フェードインのみ */}

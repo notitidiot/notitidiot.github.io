@@ -12,8 +12,7 @@ EV = {"id": 1, "name": "冬の即売会", "color": "#2a47a0", "date": "2026-12-3
       "items": [item(11, "新刊", 1000, 30), item(12, "既刊", 500, 10)], "bundles": SETS,
       "registerOrder": [{"kind": "bundle", "id": 21}, {"kind": "item", "id": 12}, {"kind": "item", "id": 11}]}
 def state(*events, active=1): return {"events": list(events), "history": [], "greetings": [], "circles": [], "activeEventId": active, "_v": 1}
-READ = """() => new Promise(res => { const r = indexedDB.open('doujin-register', 1); r.onsuccess = () => {
-  const q = r.result.transaction('kv').objectStore('kv').get('state'); q.onsuccess = () => { r.result.close(); res(q.result); }; }; })"""
+READ = READ_STATE
 def linked(e):
     ids = {i["id"] for i in e["items"]}
     return all(c["itemId"] in ids for b in e["bundles"] for c in b["components"])

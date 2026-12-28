@@ -48,6 +48,42 @@ DRIVE = r"""
   } catch (e) { if (last) await trace(); await say('shot', 'x-failed'); await say('ng', String(e && e.message || e)); await say('done', ''); }
 })();
 """
+# つなぎとは別に、保存まわりなどの直した所が iPhone・iPad の Safari でも効いているか（説明用のデータに画像を付けた物で試す）
+FIX = r"""
+(async () => {
+  const say = (t, x) => fetch('/say', { method:'POST', body:JSON.stringify({ t, x }) }).then(r => r.text()).catch(() => {});
+  const nap = ms => new Promise(r => setTimeout(r, ms)), ok = (n, c, x) => say(c ? 'ok' : 'ng', n + (c ? '' : '  — ' + JSON.stringify(x)));
+  addEventListener('error', e => say('error', String(e.message))); addEventListener('unhandledrejection', e => say('error', String(e.reason)));
+  const dbs = [], open = IDBFactory.prototype.open; IDBFactory.prototype.open = function (...x) { const r = open.apply(this, x); r.addEventListener('success', () => dbs.push(r.result)); return r; };
+  const on = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && !e.closest('[aria-hidden="true"]') && getComputedStyle(e).visibility !== 'hidden'; };
+  const lab = b => (b.getAttribute('aria-label') || b.innerText || '').replace(/\s+/g, ' ').trim(), btns = () => [...document.querySelectorAll('button')].filter(on);
+  const until = async (f, what, ms = 25000) => { const t = performance.now(); while (performance.now() - t < ms) { const v = f(); if (v) return v; await nap(40); } throw new Error('待っても出ない: ' + what); };
+  const press = async t => { (await until(() => btns().find(b => lab(b) === t || lab(b).replace(/ /g, '') === t), t)).click(); await nap(500); };
+  const leaf = t => [...document.querySelectorAll('div,span')].filter(on).find(e => !e.children.length && e.textContent === t);
+  const type = (sel, v, n = 0) => { const e = [...document.querySelectorAll(sel)].filter(on)[n]; Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(e, v); e.dispatchEvent(new Event('input', { bubbles:true })); };
+  const io = (mode, f) => new Promise((res, rej) => { const r = open.call(indexedDB, 'doujin-register', 1); r.onupgradeneeded = () => r.result.createObjectStore('kv'); r.onerror = () => rej(r.error); r.onsuccess = () => { const t = r.result.transaction('kv', mode), q = f(t.objectStore('kv')); t.oncomplete = () => { r.result.close(); res(q.result); }; t.onerror = () => rej(t.error); }; });
+  const saved = () => io('readonly', s => s.get('state'));
+  try {
+    if (!sessionStorage.fixed) {
+      await nap(1500); const c = document.createElement('canvas'); c.width = 240; c.height = 320; const g = c.getContext('2d'); for (let i = 0; i < 4000; i++) { g.fillStyle = 'hsl(' + (i * 7 % 360) + ' 60% 50%)'; g.fillRect(i * 37 % 240, i * 53 % 320, 9, 9); }
+      const im = c.toDataURL('image/jpeg', .85), st = await (await fetch('/demo.json')).json(); st.events[0].items[0].image = im;
+      st.history = Array.from({ length:200 }, (_, i) => ({ id:900 + i, date:'2026/12/30', time:'10:00', eventId:1, total:800, cart:[{ id:1, name:'新刊', price:800, kind:'item', qty:1, image:im }] }));   // 前の版の形（画像が取引ごとに入っている）
+      await io('readwrite', s => s.put(st, 'state')); sessionStorage.fixed = im.length; location.reload(); return;
+    }
+    const one = Number(sessionStorage.fixed); await until(() => leaf('新刊'), '新刊'); await nap(1500);
+    dbs.forEach(d => d.close()); leaf('新刊').closest('[style*="aspect-ratio"]').querySelector('button').click(); await nap(400);   // 保存先との接続を切ってから、1 つ売る
+    if (!btns().some(b => lab(b) === '¥1,000')) { leaf('¥800') && 0; const d = [...document.querySelectorAll('div')].filter(on).find(e => /^合計金額/.test(e.innerText) && getComputedStyle(e).cursor === 'pointer'); d.click(); await nap(600); }
+    await press('¥1,000'); await press('会計完了'); await nap(2500); let s = await saved(), size = JSON.stringify(s).length;
+    await ok('保存先との接続が切れたあとの会計も保存される', s.history.length === 201, s.history.length);
+    await ok('画像のある商品を 200 件売っていても、同じ画像は 1 回しか書かない（' + Math.round(200 * one / 1024) + ' → ' + Math.round(size / 1024) + ' KB）', s.long && s.long.length === 1 && size < one * 3, [size, one]);
+    await press('挨拶'); await press('サークル帳'); (await until(() => btns().filter(b => b.style.width === '46px' && b.style.height === '38px').pop(), '＋')).click(); await nap(900); type('input[placeholder="例: ●●●堂"]', 'テスト堂'); await nap(200); await press('登録'); await nap(1500); s = await saved();
+    await ok('サークルを新しく登録できる', s.circles.some(c => c.name === 'テスト堂'), s.circles.map(c => c.name));
+    await press('商品'); await press('セット'); leaf('新刊セット').click(); await nap(1200); const row = [...document.querySelectorAll('div')].filter(e => on(e) && [...e.querySelectorAll('div')].some(d => !d.children.length && d.textContent === '既刊1') && e.querySelectorAll('button').length === 2).pop(); row.querySelectorAll('button')[1].click(); await nap(300); await press('戻る'); await nap(1500); s = await saved();
+    await ok('セットの中身を変えて戻っても残る', s.events[0].bundles[0].components.length === 3, s.events[0].bundles[0].components); await say('shot', '5-fix');
+    location.hash = ''; await say('done', '');
+  } catch (e) { await say('shot', 'x-fix-failed'); await say('ng', String(e && e.message || e)); await say('done', ''); }
+})();
+"""
 got, done, dev = [], threading.Event(), {"id": None, "name": ""}
 
 class Web(http.server.SimpleHTTPRequestHandler):
@@ -58,7 +94,8 @@ class Web(http.server.SimpleHTTPRequestHandler):
         self.send_response(200); self.send_header("Content-Type", kind); self.send_header("Content-Length", str(len(body))); self.send_header("Cache-Control", "no-store"); self.end_headers(); self.wfile.write(body)
     def do_GET(self):
         p = self.path.split("?")[0]
-        if p == "/drive.js": return self.reply(DRIVE, "text/javascript; charset=utf-8")
+        if p in ("/drive.js", "/fix.js"): return self.reply(DRIVE if p == "/drive.js" else FIX, "text/javascript; charset=utf-8")
+        if p == "/hanpu/fix/": return self.reply((HERE.parent / "index.html").read_text(encoding="utf-8").replace("<head>", '<head><base href="/hanpu/">', 1).replace("</body>", '<script src="/fix.js"></script></body>'), "text/html; charset=utf-8")
         if p == "/demo.json": return self.reply(json.dumps(demo()), "application/json")
         if p in ("/hanpu/", "/hanpu/index.html"):
             return self.reply((HERE.parent / "index.html").read_text(encoding="utf-8").replace("</body>", '<script src="/drive.js"></script></body>'), "text/html; charset=utf-8")
@@ -110,6 +147,10 @@ def main():
             o = json.loads((DATA / "data.json").read_text(encoding="utf-8")); b = o["body"]; ok = len(b["events"]) == 1 and len(b["history"]) == 6 and len(b["circles"]) == 3 and any(len(x) > 90000 for x in o["long"])
             print("PASS" if ok else "FAIL", want, "PC に売上 6 件・サークル 3 件・画像が 1 組だけ入っている", "" if ok else [len(b["events"]), len(b["history"]), len(b["circles"])]); bad += not ok
         except Exception as e: print("FAIL", want, "PC のデータ", e); bad += 1
+        # 直した所（別のページで開く。データは入れ直す）
+        done.clear(); got.clear(); subprocess.run(["xcrun", "simctl", "openurl", d["udid"], f"http://127.0.0.1:{web.server_port}/hanpu/fix/"], capture_output=True)
+        if not done.wait(300): print("FAIL", want, "直した所の確かめが最後まで動かない", got[-3:]); subprocess.run(["xcrun", "simctl", "io", d["udid"], "screenshot", str(OUT / f"{dev['name']}-timeout-fix.png")]); bad += 1
+        bad += sum(t in ("ng", "error") for t, _ in got) + (0 if sum(t == "ok" for t, _ in got) >= 4 else 1)
         subprocess.run(["xcrun", "simctl", "shutdown", d["udid"]], capture_output=True)
     pc.kill(); print(f"== ios: {'すべて通った' if not bad else str(bad) + ' 件だめ'}"); return 1 if bad else 0
 

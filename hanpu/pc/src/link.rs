@@ -37,6 +37,10 @@ const CHUNK: usize = 16 * 1024;
 const BUFFER: usize = 1024 * 1024;
 /// 一つの知らせの大きさの上限
 const MSG_MAX: usize = 512 * 1024 * 1024;
+/// QR に入れるアドレスの数の上限
+const IPS_MAX: usize = 6;
+/// アドレスが変わっていないかを調べる間隔
+const SCAN: Duration = Duration::from_secs(4);
 /// つながりきらない相手を待つ時間と、同時に相手にする数
 const HANDSHAKE_MAX: Duration = Duration::from_secs(15);
 const CLIENTS_MAX: usize = 12;
@@ -125,7 +129,7 @@ impl Identity {
         b.extend_from_slice(&self.secret);
         b.extend_from_slice(&self.fingerprint());
         b.extend_from_slice(&port.to_be_bytes());
-        for ip in ips.iter().take(4) {
+        for ip in ips.iter().take(IPS_MAX) {
             b.extend_from_slice(&ip.octets());
         }
         URL_SAFE_NO_PAD.encode(b)
@@ -136,26 +140,43 @@ fn provider() -> CryptoProvider {
     str0m_rust_crypto::default_provider()
 }
 
-/// 家の中で使われるアドレス。仮想の LAN（VirtualBox など）も混ざるが、iPhone は返事が来た物を使う
+/// 家の中で使われるアドレス。仮想の LAN（WSL・VirtualBox・VPN など）も混ざるが、iPhone は返事が来た物を使う
 pub fn home_ips() -> Vec<Ipv4Addr> {
-    let mut v: Vec<Ipv4Addr> = if_addrs::get_if_addrs()
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|i| match i.ip() {
-            IpAddr::V4(ip) if !ip.is_loopback() && (ip.is_private() || test_ip(ip)) => Some(ip),
-            _ => None,
-        })
-        .collect();
-    // 外へ出るときに使うアドレスを先頭に（つながる見込みが一番高い）。経路を調べるだけで、何も送らない
-    let main = UdpSocket::bind("0.0.0.0:0").and_then(|s| s.connect("192.168.0.1:9").and_then(|_| s.local_addr())).ok();
-    v.sort_by_key(|ip| (Some(IpAddr::V4(*ip)) != main.map(|m| m.ip()), *ip));
+    let mut v: Vec<Ipv4Addr> = match test_ips() {
+        Some(v) => v,
+        None => if_addrs::get_if_addrs()
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|i| match i.ip() {
+                IpAddr::V4(ip) if !ip.is_loopback() && ip.is_private() => Some(ip),
+                _ => None,
+            })
+            .collect(),
+    };
+    // 線の抜けた口など、今は使えないアドレスは除く
+    v.retain(|ip| UdpSocket::bind((*ip, 0)).is_ok());
+    // 外へ出るときに使うアドレス。経路を調べるだけで、何も送らない
+    let main = UdpSocket::bind("0.0.0.0:0").and_then(|s| s.connect("192.168.0.1:9").and_then(|_| s.local_addr())).ok().map(|a| a.ip());
+    v.sort_by_key(|ip| (Some(IpAddr::V4(*ip)) != main, unlikely(*ip), *ip));
     v.dedup();
     v
 }
 
-/// 自動テスト用: 家の中の範囲ではないアドレスしか無い環境で試すとき、環境変数で一つ足せる
-fn test_ip(ip: Ipv4Addr) -> bool {
-    std::env::var("HANPU_LINK_TEST_IP").is_ok_and(|s| s == ip.to_string())
+/// iPhone のいる LAN ではなさそうな度合い。QR に入る数には限りがあるので、つながる見込みの高い物から入れる。
+/// 仮想の LAN は、PC の側が「.1」になる。家の LAN は 192.168 か 10 で始まることが多い
+fn unlikely(ip: Ipv4Addr) -> u8 {
+    let o = ip.octets();
+    u8::from(o[3] == 1) * 4 + u8::from(o[0] == 172) * 2 + u8::from(o[0] == 10)
+}
+
+/// 自動テスト用: 使うアドレスを環境変数で決める（「@」で始まるときは、そのファイルに書いてある物を、そのつど読む）
+fn test_ips() -> Option<Vec<Ipv4Addr>> {
+    let v = std::env::var("HANPU_LINK_TEST_IP").ok()?;
+    let v = match v.strip_prefix('@') {
+        Some(f) => std::fs::read_to_string(f).unwrap_or_default(),
+        None => v,
+    };
+    Some(v.split_whitespace().filter_map(|x| x.parse().ok()).collect())
 }
 
 /// つながらないときに調べるための記録。環境変数 HANPU_LINK_LOG に書き出す先があるときだけ残す
@@ -180,6 +201,8 @@ pub enum Ev {
 enum Cmd {
     Packet { local: SocketAddr, from: SocketAddr, data: Vec<u8> },
     Send(u64, Vec<u8>),
+    /// 受け口が使えなくなった
+    Broken(IpAddr),
     Rescan,
     Stop,
 }
@@ -191,12 +214,10 @@ pub struct Link {
 }
 
 impl Link {
-    /// path: 合言葉などを書いてあるファイル（使った番号を書き足す）
+    /// path: 合言葉などを書いてあるファイル（使った番号を書き足す）。
+    /// まだどこにもつながっていなくても始められる（Wi-Fi につながったら、受け口を置く）
     pub fn start(mut id: Identity, path: &Path, on: impl FnMut(Ev) + Send + 'static) -> Result<Link, String> {
         let ips = home_ips();
-        if ips.is_empty() {
-            return Err("network".into());
-        }
         let open = |port: u16| ips.iter().map(|ip| UdpSocket::bind((*ip, port))).collect::<io::Result<Vec<_>>>().ok().map(|s| (port, s));
         // 前と同じ番号を先に試す。閉じたばかりの自分がまだ持っていることがあるので、少し待って繰り返す
         let mut found = None;
@@ -273,22 +294,33 @@ struct Hub {
 impl Hub {
     /// アドレスごとに受け口を置く（どのアドレスに届いたかが分かるように）
     fn listen(&mut self, s: UdpSocket) -> io::Result<()> {
+        note(|| format!("listen {:?}", s.local_addr()));
         let local = s.local_addr()?;
         s.set_read_timeout(Some(Duration::from_millis(400)))?;
         let (r, tx, stop) = (s.try_clone()?, self.tx.clone(), Arc::new(AtomicBool::new(false)));
         let st = stop.clone();
         std::thread::Builder::new().name("link-in".into()).spawn(move || {
             let mut buf = vec![0u8; 2048];
+            let mut bad = 0;
             while !st.load(Ordering::Relaxed) {
                 match r.recv_from(&mut buf) {
                     Ok((n, from)) => {
+                        bad = 0;
                         if tx.send(Cmd::Packet { local, from, data: buf[..n].to_vec() }).is_err() {
                             return;
                         }
                     }
-                    Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {}
-                    // Windows は、届かなかった相手への送信の知らせをここで返す（ConnectionReset）。気にせず続ける
-                    Err(_) => std::thread::sleep(Duration::from_millis(20)),
+                    Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => bad = 0,
+                    // Windows は、届かなかった相手への送信の知らせをここで返す（ConnectionReset）。気にせず続ける。
+                    // ずっと続くときは、Wi-Fi が切れるなどして使えなくなっている。置き直してもらう
+                    Err(_) => {
+                        bad += 1;
+                        if bad > 100 {
+                            let _ = tx.send(Cmd::Broken(local.ip()));
+                            return;
+                        }
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
                 }
             }
         })?;
@@ -316,7 +348,22 @@ impl Hub {
     }
 
     fn run(mut self, rx: Receiver<Cmd>) {
+        let (mut scan, mut last) = (Instant::now() + SCAN, Instant::now());
         loop {
+            // PC が眠って起きたあとは、受け口が前のつながりのまま残っていることがあるので、全部置き直す
+            // （閉じた受け口が片付くまで少しかかるので、次の回で置く）
+            let t = Instant::now();
+            if t - last > Duration::from_secs(20) {
+                note(|| "woke up".into());
+                self.socks.values().for_each(|s| s.stop.store(true, Ordering::Relaxed));
+                self.socks.clear();
+                scan = t + Duration::from_millis(700);
+            }
+            last = t;
+            if t >= scan {
+                self.rescan();
+                scan = t + SCAN;
+            }
             let mut wait = Instant::now() + Duration::from_millis(500);
             for i in 0..self.clients.len() {
                 wait = wait.min(self.pump(i));
@@ -361,6 +408,10 @@ impl Hub {
         match c {
             Cmd::Stop => return false,
             Cmd::Rescan => self.rescan(),
+            Cmd::Broken(ip) => {
+                note(|| format!("broken {ip}"));
+                self.socks.remove(&ip);
+            }
             Cmd::Send(id, data) => {
                 if let Some(c) = self.clients.iter_mut().find(|c| c.id == id) {
                     let mut m = Vec::with_capacity(data.len() + 4);
@@ -582,5 +633,35 @@ mod tests {
         std::fs::write(&f, "{").unwrap();
         assert!(Identity::load(&f).is_none() && Identity::load_or_create(&f).unwrap().secret != e.secret);
         std::fs::remove_file(&f).unwrap();
+    }
+
+    #[test]
+    fn addresses_most_likely_to_reach_the_phone_come_first() {
+        let ip = |s: &str| s.parse::<Ipv4Addr>().unwrap();
+        let mut v = [ip("172.17.0.1"), ip("192.168.56.1"), ip("10.5.0.2"), ip("172.28.160.1"), ip("192.168.1.23"), ip("172.20.10.3")];
+        v.sort_by_key(|i| (unlikely(*i), *i));
+        assert_eq!(v, [ip("192.168.1.23"), ip("10.5.0.2"), ip("172.20.10.3"), ip("192.168.56.1"), ip("172.17.0.1"), ip("172.28.160.1")]);
+    }
+
+    /// 始めたときはどこにもつながっていない → つながる → 別のアドレスに変わる。どの時も、番号はそのままで受け口が付いてくる
+    #[test]
+    fn follows_the_network_after_the_start() {
+        let d = std::env::temp_dir().join(format!("hanpu-net-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let (ips, file) = (d.join("ips"), d.join("link.json"));
+        std::fs::write(&ips, "").unwrap();
+        std::env::set_var("HANPU_LINK_TEST_IP", format!("@{}", ips.display()));
+        let l = Link::start(Identity::load_or_create(&file).unwrap(), &file, |_| {}).unwrap();
+        assert!(l.code().is_none());
+        let heard = |ip: &str| (0..80).any(|_| { std::thread::sleep(Duration::from_millis(100)); UdpSocket::bind((ip, l.port)).is_err() });
+        let free = |ip: &str| (0..80).any(|_| { std::thread::sleep(Duration::from_millis(100)); UdpSocket::bind((ip, l.port)).is_ok() });
+        std::fs::write(&ips, "127.0.0.31").unwrap();
+        assert!(heard("127.0.0.31"), "つながったのに受け口が無い");
+        assert!(l.code().is_some());
+        std::fs::write(&ips, "127.0.0.32").unwrap();
+        assert!(heard("127.0.0.32") && free("127.0.0.31"), "アドレスが変わったのに、付いてこない");
+        std::env::remove_var("HANPU_LINK_TEST_IP");
+        drop(l);
+        let _ = std::fs::remove_dir_all(d);
     }
 }

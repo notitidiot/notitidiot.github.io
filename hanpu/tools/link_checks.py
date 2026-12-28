@@ -12,8 +12,7 @@ APP = os.path.abspath(sys.argv[1])
 OUT = os.path.abspath(sys.argv[2]) if len(sys.argv) > 2 else tempfile.mkdtemp(prefix="hanpu-link-")
 os.makedirs(OUT, exist_ok=True)
 WIN = os.name == "nt"
-READ = """() => new Promise(res => { const r = indexedDB.open('doujin-register', 1); r.onsuccess = () => {
-  const q = r.result.transaction('kv').objectStore('kv').get('state'); q.onsuccess = () => { r.result.close(); res(q.result); }; }; })"""
+READ = READ_STATE
 no_proxy = {k: v for k, v in os.environ.items() if "proxy" not in k.lower()}   # 同じ機械の中の通信なので、代理は通さない
 
 class Pc:
@@ -286,11 +285,23 @@ async def run(pw, srv, pc, demo, ok, errs, home):
     pc.kill(); await pwait("PC につながりません", 30000); pc = G["pc"] = await Pc(home).open(pw); await asyncio.sleep(1.0); await click_text(ph, "つなぎ直す"); await pwait("PC へ渡す")
     ok("作り直したあとも、PC を開き直せば QR なしでつながる", True)
 
+    # ── 名前は同じだが、別の回のイベントを、別の端末から渡す: だまって混ぜずに聞く ──
+    old = {"events": [{"id": 71, "name": "冬の即売会", "color": "#b83030", "date": "", "appDeadline": "", "submitDeadlines": [], "items": [{"id": 72, "name": "去年の新刊", "price": 600, "image": None, "stock": 8, "isNew": False, "isR18": False}], "bundles": [], "registerOrder": []}],
+           "history": [{"id": 80 + i, "date": "2025/12/31", "time": f"1{i}:00", "eventId": 71, "total": 600, "cart": [{"id": 72, "name": "去年の新刊", "price": 600, "kind": "item", "qty": 1, "image": None}]} for i in range(2)], "greetings": [], "circles": [], "activeEventId": 71, "_v": 1}
+    _c, pad = await open_app(b, 1180, 820, srv.url, errs, seed=old, locale="ja-JP"); await pad.evaluate("h => { location.hash = h; location.reload(); }", new[new.index("#"):]); await pad.wait_for_timeout(1500)
+    say = lambda t, ms=20000: pad.wait_for_function("t => document.body.innerText.includes(t)", arg=t, timeout=ms)
+    await say("この画面でつなぐ"); await click_text(pad, "この画面でつなぐ"); await say("PC へ渡す"); await pad.wait_for_timeout(400); await click_text(pad, "渡す"); await say("同じイベントとして合わせますか"); await pad.screenshot(path=os.path.join(OUT, "pad-twin.png"))
+    ok("名前だけ同じイベントを渡すと、合わせるかを聞く（聞いているあいだ、PC のデータは変わらない）", len(pc.data()["history"]) == 8 and len(pc.data()["events"]) == 1)
+    await click_text(pad, "分ける"); d = await pc.saved(lambda d: len(d["events"]) == 2); n = sorted(sum(h["eventId"] == e["id"] for h in d["history"]) for e in d["events"])
+    ok("「分ける」と答えると、別のイベントとして入り、売上が混ざらない", n == [2, 8], n)
+    await pad.wait_for_timeout(500); await click_text(pad, "PC から受け取る"); await pad.wait_for_timeout(400)
+    l = await pad.evaluate("() => [...document.querySelectorAll('[role=dialog] button[role=checkbox]')].map(b => b.innerText.replace(/\\s+/g, ' ').trim())"); ok("そのあとは、分けた方が「同じ」・元からある方が「新規」と出る", sorted(x.split()[-1] for x in l if x.startswith("冬の即売会")) == ["同じ", "新規"], l); await _c.close()
+
     # ── 書き出し・外のページ ──
     await pc.click("閉じる"); await pc.click("頒布レジ"); await pc.click("バックアップ データ", exact=False); await asyncio.sleep(1.2)
     f = [x for x in os.listdir(home) if x.startswith("doujin-register-backup-")]
     raw = open(os.path.join(home, f[0]), "rb").read() if f else b""
-    ok("PC: バックアップがファイルに保存される（文字化けしない印つき）", raw[:3] == b"\xef\xbb\xbf" and len(json.loads(raw.decode("utf-8-sig"))["history"]) == 8, f)
+    ok("PC: バックアップがファイルに保存される（文字化けしない印つき）", raw[:3] == b"\xef\xbb\xbf" and len(json.loads(raw.decode("utf-8-sig"))["history"]) == 10, f)
     await pc.click("売上"); await asyncio.sleep(0.5); await pc.click("CSV出力"); await asyncio.sleep(0.8); f = [x for x in os.listdir(home) if x.endswith(".csv")]
     ok("PC: CSV がファイルに保存される", len(f) == 1 and "取引履歴".encode() in open(os.path.join(home, f[0]), "rb").read(), os.listdir(home))
     if WIN:   # 窓の動き（2 つ目は開かない・閉じる直前の変更も残る）

@@ -34,6 +34,12 @@ SEED_JS = """s => new Promise((res, rej) => { const r = indexedDB.open('doujin-r
     tx.oncomplete = () => { db.close(); res(true); }; tx.onerror = () => rej(tx.error); };
   r.onerror = () => rej(r.error); })"""
 
+# 端末に保存されたデータを読む。同じ画像は 1 回だけ書いてあり（long）、中では「@番号」で指しているので、元に戻す
+READ_STATE = """() => new Promise(res => { const r = indexedDB.open('doujin-register', 1); r.onsuccess = () => {
+  const q = r.result.transaction('kv').objectStore('kv').get('state'); q.onsuccess = () => { r.result.close(); const s = q.result; if (!s || !Array.isArray(s.long)) { res(s); return; }
+    const { long, ...body } = s, back = x => typeof x === 'string' ? (x.startsWith('@@') ? x.slice(1) : x.startsWith('@') ? long[Number(x.slice(1))] : x) : Array.isArray(x) ? x.map(back)
+      : x && typeof x === 'object' ? Object.fromEntries(Object.entries(x).map(([k, v]) => [k, back(v)])) : x; res(back(body)); }; }; })"""
+
 async def open_app(b, W, H, url, errs, seed=None, ua=None, locale=None):
     """seed: 開く前に端末に入れておくデータ（アプリの自動保存と同じ形）。公開版は空で始まるので、確かめ用のデータを入れてから開く
     ua: 端末の名乗り（iPhone として開くときなど）

@@ -37,10 +37,10 @@ function sell(d, evName, cart, more, old) {   // old: 前の版で売った（�
   setEv(d, e.id, x => ({ ...x, items:x.items.map(i => i.stock !== null && used[i.id] ? { ...i, stock:Math.max(0, i.stock - used[i.id]) } : i), bundles:x.bundles.map(b => b.stock !== null && sets[b.id] ? { ...b, stock:Math.max(0, b.stock - sets[b.id]) } : b) }));
 }
 // a のイベントを b に渡す（実際に流れるときと同じく、文字にしてから戻す）
-function give(a, b, name, pick) {
+function give(a, b, name, pick, same) {
   a.st = a.api.withGids(a.st, [evOf(a, name).id]);
-  const p = a.api.packEvent(a.st, evOf(a, name), a.dev), got = b.api.unfoldImages(JSON.parse(JSON.stringify(a.api.foldImages(p)))), r = b.api.receiveEvent(b.st, got, b.dev, pick);
-  if (!r.ask) { b.st = r.st; a.st = a.api.markShared(a.st, p, r.as && JSON.parse(JSON.stringify(r.as))); }
+  const p = a.api.packEvent(a.st, evOf(a, name), a.dev), got = b.api.unfoldImages(JSON.parse(JSON.stringify(a.api.foldImages(p)))), r = b.api.receiveEvent(b.st, got, b.dev, pick, same);
+  if (!r.ask && !r.twin) { b.st = r.st; a.st = a.api.markShared(a.st, p, r.as && JSON.parse(JSON.stringify(r.as))); }
   return r;
 }
 const IMG = k => "data:image/jpeg;base64," + ("x" + k).repeat(200);
@@ -91,18 +91,30 @@ const winter = () => ({ events:[{ id:1, name:"冬の即売会", color:"#2a47a0",
   pc.st.greetings.forEach(g => { g.eventId = 9001; }); sell(ph, "冬の即売会", { 既刊:1 });
   let r = give(ph, pc, "冬の即売会", "theirs"); ok("前にファイルで渡してあったイベントなら、同じ取引を 2 重に足さない", pc.st.events.length === 1 && salesOf(pc, "冬の即売会").length === 5 && pc.st.circles.length === 1 && pc.st.greetings.length === 1, [pc.st.events.length, r.newSales, salesOf(pc, "冬の即売会").length]);
   const a = device("iPhone", winter()), b = device("PC", winter()); sell(a, "冬の即売会", { 新刊:1 }); sell(b, "冬の即売会", { 既刊:1 }); sell(b, "冬の即売会", { 既刊:2 });
-  r = give(a, b, "冬の即売会", "mine"); ok("別々に用意した同じ名前のイベントは、1 つに合わさり、売上は両方の分が残る", b.st.events.length === 1 && salesOf(b, "冬の即売会").length === 3 && evOf(b, "冬の即売会").items.length === 3, [b.st.events.length, evOf(b, "冬の即売会").items.map(i => i.name)]);
+  r = give(a, b, "冬の即売会", "mine"); ok("別々に用意した同じ名前のイベントで、どちらにも別の売上があれば、合わせる前に聞く（まだ何も変えない）", r.twin && salesOf(b, "冬の即売会").length === 2);
+  r = give(a, b, "冬の即売会", "mine", "same"); ok("「合わせる」と答えると、1 つに合わさり、売上は両方の分が残る", b.st.events.length === 1 && salesOf(b, "冬の即売会").length === 3 && evOf(b, "冬の即売会").items.length === 3, [b.st.events.length, evOf(b, "冬の即売会").items.map(i => i.name)]);
   // 同じバックアップを iPhone と iPad に入れてあり、iPhone → PC → iPad の順に受け渡す
   const x = device("iPhone", winter()); for (let i = 0; i < 3; i++) sell(x, "冬の即売会", { 新刊:1 }, null, true); const y = device("iPad", JSON.parse(JSON.stringify(x.st))), z = device("PC");
-  sell(x, "冬の即売会", { 既刊:1 }); sell(y, "冬の即売会", { 栞:1 }); give(x, z, "冬の即売会"); r = give(y, z, "冬の即売会", "mine");
+  sell(x, "冬の即売会", { 既刊:1 }); sell(y, "冬の即売会", { 栞:1 }); give(x, z, "冬の即売会"); r = give(y, z, "冬の即売会", "mine"); if (r.twin) ok("同じバックアップからなら、同じイベントと分かるので聞かない", false);
   ok("同じバックアップを入れた 2 台から順に渡しても、PC ではイベントも取引も 2 重にならない", z.st.events.length === 1 && salesOf(z, "冬の即売会").length === 5 && z.st.greetings.length === 1, [z.st.events.length, salesOf(z, "冬の即売会").length]);
   r = give(z, y, "冬の即売会"); give(z, x, "冬の即売会"); ok("そのあと受け取れば、3 台とも同じになる（もう聞かれない）", !r.ask && [x, y].every(d => d.st.events.length === 1 && salesOf(d, "冬の即売会").length === 5 && JSON.stringify(stock(d, "冬の即売会")) === JSON.stringify(stock(z, "冬の即売会"))), [salesOf(x, "冬の即売会").length, salesOf(y, "冬の即売会").length, stock(x, "冬の即売会"), stock(z, "冬の即売会")]);
   // iPhone と PC で受け渡し済みのイベントに、iPad で別に作った同じ名前のイベントを渡す
   const own = JSON.parse(JSON.stringify(winter()).replace(/"id":(\d+)/g, (m, n) => `"id":${+n + 700}`).replace(/"(eventId|circleId|itemId)":(\d+)/g, (m, k, n) => `"${k}":${+n + 700}`)); own.activeEventId = 701;
   const u = device("iPhone", winter()), w = device("iPad", own), q = device("PC"); sell(u, "冬の即売会", { 新刊:1 }); give(u, q, "冬の即売会"); sell(w, "冬の即売会", { 既刊:1 }); sell(w, "冬の即売会", { セット:1 });
-  r = give(w, q, "冬の即売会", "mine"); ok("ほかの端末と受け渡し済みのイベントに、別の端末で作った同じ名前のイベントを渡しても、1 つに合わさる", !!r.as && q.st.events.length === 1 && salesOf(q, "冬の即売会").length === 3 && evOf(q, "冬の即売会").items.length === 3 && stock(q, "冬の即売会").既刊 === 18, [!!r.as, q.st.events.length, salesOf(q, "冬の即売会").length, stock(q, "冬の即売会")]);
+  r = give(w, q, "冬の即売会", "mine", "same"); ok("ほかの端末と受け渡し済みのイベントに、別の端末で作った同じ名前のイベントを渡しても、1 つに合わさる", !!r.as && q.st.events.length === 1 && salesOf(q, "冬の即売会").length === 3 && evOf(q, "冬の即売会").items.length === 3 && stock(q, "冬の即売会").既刊 === 18, [!!r.as, q.st.events.length, salesOf(q, "冬の即売会").length, stock(q, "冬の即売会")]);
   r = give(q, w, "冬の即売会"); ok("そのあとは同じ物として扱われる", !r.ask && !r.added && w.st.events.length === 1 && salesOf(w, "冬の即売会").length === 3 && w.st.circles.length === 1 && stock(w, "冬の即売会").新刊 === 48, [r.ask, w.st.events.length, stock(w, "冬の即売会")]);
   const c = device("PC", winter()); setEv(c, 1, e => ({ ...e, date:"2025-12-30" })); r = give(a, c, "冬の即売会"); ok("同じ名前でも、開催日が違えば別のイベントとして足す", r.added && c.st.events.length === 2);
+}
+{ // 毎回同じ名前を使っていて、日付も入れていない（番号も名前も同じなので、前の版の決め方では目印まで同じになる）
+  const make = () => { const s = winter(); s.events[0].date = ""; return s; };
+  for (const [n, from, to] of [["iPhone → PC", 0, 1], ["PC → iPhone", 1, 0]]) {
+    const d = [device("iPhone", make()), device("PC", make())], [a, b] = [d[from], d[to]]; for (let i = 0; i < 3; i++) sell(b, 1, { 新刊:1 }, null, true); for (let i = 0; i < 2; i++) sell(a, 1, { 既刊:1 }, null, true);
+    let r = give(a, b, 1); ok(`${n}: 前の回の同じ名前のイベントと、だまって混ぜない`, r.twin && b.st.history.length === 3);
+    r = give(a, b, 1, undefined, "apart"); const evs = b.st.events.map(e => b.api.eventSales(b.st, e.id).length); ok(`${n}: 「分ける」と答えると、別のイベントとして入る`, r.added && evs.join() === "3,2" && new Set(b.st.events.map(e => e.gid)).size === 2, evs);
+    sell(a, 1, { 栞:1 }); r = give(a, b, 1); ok(`${n}: 次からは聞かれず、分けた方に足される`, !r.twin && !r.ask && r.newSales === 1 && b.st.events.map(e => b.api.eventSales(b.st, e.id).length).join() === "3,3", r);
+    const own = b.st.events[0].id; r = give(b, a, own); ok(`${n}: 前の回の方を渡しても、混ざらない`, r.added && a.st.events.map(e => a.api.eventSales(a.st, e.id).length).sort().join() === "3,3", [r.twin, a.st.events.map(e => a.api.eventSales(a.st, e.id).length)]);
+    for (let i = 0; i < 2; i++) for (const [x, y] of [[a, b], [b, a]]) for (const e of [...x.st.events]) { r = give(x, y, e.id); if (r.twin || r.ask || r.added || r.newSales || r.lostSales) ok(`${n}: そろったあとは何も変わらない`, false, r); }
+  }
 }
 { // 古いデータ・送る形
   const st = winter(); st.history = [{ id:301, cart:[{ kind:"item", id:11, name:"新刊", price:1000, qty:1, image:IMG(1) }], total:1000, time:"10:00", date:"2026/12/30" }];
@@ -122,7 +134,7 @@ let mark = 0; const ledger = new Map(); // 取引の通し番号 → { dead: 取
 const fail = (m, x) => { const e = new Error(m); e.x = x; throw e; };
 const shown = d => d.st.events.filter(e => e.sync || !d.api.isBlankEvent(d.st, e));
 const OPS = {
-  newEvent(d) { if (d.st.events.length > 5) return; d.st = { ...d.st, events:[...d.st.events, { id:d.api.uid(), name:"イベント" + mark++, color:"#123", date:"2026-12-" + (10 + int(20)), appDeadline:"", submitDeadlines:chance(.5) ? [{ id:d.api.uid(), label:"入稿", date:"2026-12-01" }] : [], items:[], bundles:[], registerOrder:[] }] }; },
+  newEvent(d) { if (d.st.events.length > 5) return; d.st = { ...d.st, events:[...d.st.events, { id:d.api.uid(), ...(chance(.3) ? { name:"いつもの" + int(2), date:chance(.6) ? "" : "2026-12-" + (10 + int(3)) } : { name:"イベント" + mark++, date:"2026-12-" + (10 + int(20)) }), color:"#123", appDeadline:"", submitDeadlines:chance(.5) ? [{ id:d.api.uid(), label:"入稿", date:"2026-12-01" }] : [], items:[], bundles:[], registerOrder:[] }] }; },
   addItem(d, e) { const id = d.api.uid(); setEv(d, e.id, x => ({ ...x, items:[{ id, name:"本" + mark++, price:100 * (1 + int(20)), stock:chance(.6) ? 5 + int(60) : null, image:chance(.6) ? IMG(int(9)) : null, genreId:null, tag:chance(.3) ? undefined : "" }, ...x.items], registerOrder:[{ kind:"item", id }, ...x.registerOrder] })); },
   editItem(d, e) { if (!e.items.length) return; const it = any(e.items); setEv(d, e.id, x => ({ ...x, items:x.items.map(i => i.id === it.id ? { ...i, ...(chance(.5) ? { price:100 * (1 + int(30)) } : { name:"改" + mark++ }), ...(chance(.2) && i.stock != null ? { stock:int(80) } : null) } : i) })); },
   delItem(d, e) { if (e.items.length < 2) return; const it = any(e.items); setEv(d, e.id, x => { const gone = new Set(x.bundles.filter(b => b.components.some(c => c.itemId === it.id)).map(b => b.id)); return { ...x, items:x.items.filter(i => i.id !== it.id), bundles:x.bundles.filter(b => !gone.has(b.id)), registerOrder:x.registerOrder.filter(o => o.kind === "item" ? o.id !== it.id : !gone.has(o.id)) }; }); },
@@ -141,7 +153,7 @@ const OPS = {
   editCircle(d) { if (!d.st.circles.length) return; const c = any(d.st.circles); d.st = { ...d.st, circles:d.st.circles.map(x => x === c ? { ...x, x:"url" + mark++ } : x) }; },
 };
 const WEIGHT = ["addItem", "addItem", "editItem", "delItem", "copyItem", "addBundle", "genre", "delGenre", "order", "meta", "sale", "sale", "sale", "sale", "delSale", "greet", "greet", "greetDone", "delGreet", "editCircle", "newEvent"];
-const stats = { give:0, ask:0, added:0, same:0 };
+const stats = { give:0, ask:0, twin:0, added:0, same:0 };
 function sound(d, why) {
   const s = d.st, dup = l => new Set(l).size !== l.length;
   if (dup([...s.events.flatMap(e => [...e.items, ...e.bundles]), ...s.history, ...s.greetings, ...s.circles, ...s.events].map(x => x.id))) fail(why + ": 番号が重なった", d.name);
@@ -161,9 +173,10 @@ function sound(d, why) {
 function giveEv(a, b, e, pickWhenAsk) {
   a.st = a.api.withGids(a.st, [e.id]); e = a.st.events.find(x => x.id === e.id);
   const p = a.api.packEvent(a.st, e, a.dev), got = b.api.unfoldImages(JSON.parse(JSON.stringify(a.api.foldImages(p))));
-  const had = b.st, before = b.st.history.map(h => h.mark); let r = b.api.receiveEvent(b.st, got, b.dev);
+  const had = b.st, before = b.st.history.map(h => h.mark); let r = b.api.receiveEvent(b.st, got, b.dev), how;
   stats.give++;
-  if (r.ask) { stats.ask++; if (b.st !== had) fail("聞く前に変えた"); r = b.api.receiveEvent(b.st, got, b.dev, pickWhenAsk || any(["mine", "theirs"])); if (r.ask) fail("答えても聞く"); }
+  if (r.twin) { stats.twin++; how = any(["same", "apart"]); r = b.api.receiveEvent(b.st, got, b.dev, undefined, how); if (r.twin) fail("答えても、同じかを聞く"); if (how === "apart" && !r.added) fail("分けると答えたのに、合わさった"); }
+  if (r.ask) { stats.ask++; if (b.st !== had) fail("聞く前に変えた"); r = b.api.receiveEvent(b.st, got, b.dev, pickWhenAsk || any(["mine", "theirs"]), how); if (r.ask || r.twin) fail("答えても聞く"); }
   if (r.added) stats.added++;
   b.st = r.st; a.st = a.api.markShared(a.st, p, r.as); if (r.as) stats.same++; sound(b, "受け取り後"); sound(a, "渡した後");
   const after = new Set(b.st.history.map(h => h.mark)); for (const m of before) if (!after.has(m) && !ledger.get(m).dead) fail("売上が消えた", m);
@@ -197,5 +210,5 @@ for (let run = 0; run < RUNS && run - done < 5; run++) {
     done++;
   } catch (e) { console.log(`  ${run} 回目（乱数 ${seed}・${step} 手目）: ${e.message} ${JSON.stringify(e.x)?.slice(0, 600) || String(e.stack).split("\n")[1]}\n  直前: ${log.slice(-8).join(" / ")}`); }
 }
-ok(`3 台で ${STEPS} 手ずつ好き勝手に使っても、売上は消えず・2 重にならず、最後は同じになる（${done}/${RUNS} 通り、受け渡し ${stats.give} 回・うち別々に作った同じイベント ${stats.same} 回）`, done === RUNS);
+ok(`3 台で ${STEPS} 手ずつ好き勝手に使っても、売上は消えず・2 重にならず、最後は同じになる（${done}/${RUNS} 通り、受け渡し ${stats.give} 回・別々に作った同じイベント ${stats.same} 回・名前だけ同じイベントを聞いた ${stats.twin} 回）`, done === RUNS);
 console.log(`== share: ${good}/${good + bad}`); process.exit(bad ? 1 : 0);
