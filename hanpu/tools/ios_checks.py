@@ -63,24 +63,33 @@ FIX = r"""
   const type = (sel, v, n = 0) => { const e = [...document.querySelectorAll(sel)].filter(on)[n]; Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(e, v); e.dispatchEvent(new Event('input', { bubbles:true })); };
   const io = (mode, f) => new Promise((res, rej) => { const r = open.call(indexedDB, 'doujin-register', 1); r.onupgradeneeded = () => r.result.createObjectStore('kv'); r.onerror = () => rej(r.error); r.onsuccess = () => { const t = r.result.transaction('kv', mode), q = f(t.objectStore('kv')); t.oncomplete = () => { r.result.close(); res(q.result); }; t.onerror = () => rej(t.error); }; });
   const saved = () => io('readonly', s => s.get('state'));
-  const sell = async (D, then) => {   // 新刊を 1 つ売り、売上が入ったその時に then をする（D: 画面）
+  const sell = async (D, then, hold) => {   // 新刊を 1 つ売り、売上が入ったその時に then をする（D: 画面）。hold: 会計完了を押す手前で止める
     const W = D.defaultView, see = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && !e.closest('[aria-hidden="true"]') && W.getComputedStyle(e).visibility !== 'hidden'; }, bs = () => [...D.querySelectorAll('button')].filter(see);
     (await until(() => [...D.querySelectorAll('div,span')].filter(see).find(e => !e.children.length && e.textContent === '新刊'), '新刊')).closest('[style*="aspect-ratio"]').querySelector('button').click(); await nap(500);
     if (!bs().some(b => lab(b) === '¥1,000')) { [...D.querySelectorAll('div')].filter(see).find(e => /^合計金額/.test(e.innerText) && W.getComputedStyle(e).cursor === 'pointer').click(); await nap(800); }
-    (await until(() => bs().find(b => lab(b) === '¥1,000'), '¥1,000')).click(); await nap(400); (await until(() => bs().find(b => lab(b) === '会計完了'), '会計完了')).click();
+    (await until(() => bs().find(b => lab(b) === '¥1,000'), '¥1,000')).click(); await nap(400); const pay = await until(() => bs().find(b => lab(b) === '会計完了'), '会計完了'); if (hold) return pay; pay.click();
     await new Promise(r => { const t = setInterval(() => { if (/合計金額\s*¥0(?!\d)/.test(D.body.innerText)) { clearInterval(t); then(); r(); } }, 5); });
   };
   const left = D => (/新刊\s*¥800\s*残(\d+)/.exec(D.body.innerText) || [])[1];
+  // ここから先は、ページを離れたり Safari が閉じられたりするので、どこまで進んだかを localStorage に置く
+  const at = () => JSON.parse(localStorage.hanpuCheck || 'null'), go = (step, n) => { localStorage.hanpuCheck = JSON.stringify({ step, n }); };
   try {
-    if (sessionStorage.step) {
-      const n = Number(sessionStorage.step); await until(() => leaf('新刊'), '新刊'); await nap(1500); let s = await saved();
-      await ok('会計のすぐあと（保存を待つあいだ）にページを離れても、その会計が残る', s.history.length === n + 1, [n, s.history.length]);
+    if (at()) {
+      const { step, n } = at(); await until(() => leaf('新刊'), '新刊'); await nap(1500); let s = await saved();
+      if (step === 'killed') {
+        await ok('会計完了を押してすぐにホームへ戻り、そのまま Safari が終わらせられても、その会計が残る', s.history.length === n + 1, [n, s.history.length]);
+        delete localStorage.hanpuCheck; await say('done', ''); return;
+      }
+      await ok('会計のすぐあと（0.15 秒）にページを離れても、その会計が残る', s.history.length === n + 1, [n, s.history.length]);
       const f = document.createElement('iframe'); f.style.cssText = 'position:fixed;left:0;top:0;width:100%;height:100%;border:0;z-index:99999;background:#fff'; f.src = '/hanpu/plain/';
       await new Promise(r => { f.onload = r; document.body.append(f); }); await nap(2000); await sell(f.contentDocument, () => {}); await nap(1500);
       await ok('もう 1 つの画面（ほかのタブ）の会計が、こちらにも入る', left(document) === left(f.contentDocument) && left(document), [left(document), left(f.contentDocument)]);
-      f.remove(); await sell(document, () => {}); await nap(1500); s = await saved();
-      await ok('前から開いていたほうで会計しても、もう 1 つの画面の会計が消えない', s.history.length === n + 3, [n, s.history.length]);
-      delete sessionStorage.step; await say('done', ''); return;
+      f.remove(); const m = (await saved()).history.length; await sell(document, () => {}); await nap(1500); s = await saved();
+      await ok('前から開いていたほうで会計しても、もう 1 つの画面の会計が消えない', m === s.history.length - 1 && m > n, [n, m, s.history.length]);
+      // 会計完了を押した、その瞬間に裏に回る（この聞き手は、アプリの聞き手より先に動く）
+      const pay = await sell(document, null, true); go('killed', s.history.length); let out = 0;
+      window.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden' && !out++) pay.click(); }, true);
+      await say('home', ''); await nap(40000); await say('ng', 'Safari が閉じられない'); await say('done', ''); return;
     }
     if (!sessionStorage.fixed) {
       await nap(1500); const c = document.createElement('canvas'); c.width = 240; c.height = 320; const g = c.getContext('2d'); for (let i = 0; i < 4000; i++) { g.fillStyle = 'hsl(' + (i * 7 % 360) + ' 60% 50%)'; g.fillRect(i * 37 % 240, i * 53 % 320, 9, 9); }
@@ -98,7 +107,9 @@ FIX = r"""
     await ok('サークルを新しく登録できる', s.circles.some(c => c.name === 'テスト堂'), s.circles.map(c => c.name));
     await press('商品'); await press('セット'); leaf('新刊セット').click(); await nap(1200); const row = [...document.querySelectorAll('div')].filter(e => on(e) && [...e.querySelectorAll('div')].some(d => !d.children.length && d.textContent === '既刊1') && e.querySelectorAll('button').length === 2).pop(); row.querySelectorAll('button')[1].click(); await nap(300); await press('戻る'); await nap(1500); s = await saved();
     await ok('セットの中身を変えて戻っても残る', s.events[0].bundles[0].components.length === 3, s.events[0].bundles[0].components); await say('shot', '5-fix');
-    await press('レジ'); sessionStorage.step = s.history.length; await sell(document, () => location.reload());
+    await press('レジ'); go('left', s.history.length); const put = IDBObjectStore.prototype.put; let t0 = 0, took = 0;
+    IDBObjectStore.prototype.put = function (...x) { const r = put.apply(this, x); this.transaction.addEventListener('complete', () => { took = took || performance.now() - t0; }); return r; };
+    await sell(document, () => { t0 = performance.now(); setTimeout(() => { navigator.sendBeacon('/say', JSON.stringify({ t:'info', x:'会計の保存にかかった時間 ' + (took ? Math.round(took) + ' ms' : 'まだ終わっていない') })); location.reload(); }, 150); });
   } catch (e) { await say('shot', 'x-fix-failed'); await say('ng', String(e && e.message || e)); await say('done', ''); }
 })();
 """
@@ -125,9 +136,15 @@ class Web(http.server.SimpleHTTPRequestHandler):
     def do_POST(self):
         m = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         if m["t"] == "shot": subprocess.run(["xcrun", "simctl", "io", dev["id"], "screenshot", str(OUT / f"{dev['name']}-{m['x']}.png")], capture_output=True)
+        elif m["t"] == "home": threading.Thread(target=away, args=(self.headers["Host"],), daemon=True).start()
         elif m["t"] == "done": done.set()
         else: got.append((m["t"], m["x"])); print(time.strftime("%H:%M:%S"), {"ok": "PASS", "ng": "FAIL", "error": "FAIL error"}.get(m["t"], " "), dev["name"], m["x"], flush=True)
         self.reply("ok", "text/plain")
+
+def away(host):
+    """ホームに戻る（ほかのアプリを前に出す）→ Safari を終わらせる → もう一度開く"""
+    sim = lambda *a: subprocess.run(["xcrun", "simctl", *a], capture_output=True)
+    sim("launch", dev["id"], "com.apple.Preferences"); time.sleep(4); sim("terminate", dev["id"], "com.apple.mobilesafari"); time.sleep(1.5); sim("openurl", dev["id"], f"http://{host}/hanpu/fix/")
 
 def demo():
     d = copy.deepcopy(DEMO); pic = "data:image/jpeg;base64," + "A" * 90000; d["events"][0]["items"][1]["image"] = None

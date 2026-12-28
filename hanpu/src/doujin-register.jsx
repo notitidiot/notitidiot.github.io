@@ -1989,6 +1989,14 @@ function DenomBtn({ value, qty, onAdd, onSub, isCoin }) {
   );
 }
 
+// 会計: 完了の表示（ms）を見せてから売上に入れる。そのあいだに画面が閉じる・裏に回るときは、待たずに入れる（rushSale。App が呼ぶ）
+let pendingSale = null;
+function afterPop(ms, run) {
+  const fin = () => { clearTimeout(t); if (pendingSale === fin) pendingSale = null; run(); };
+  const t = setTimeout(fin, ms); pendingSale = fin;
+}
+const rushSale = () => { const f = pendingSale, RD = window.ReactDOM; if (f) { if (RD && RD.flushSync) RD.flushSync(f); else f(); } };
+
 // ── PAYMENT DRAWER (スマホ用 引き出し式) ─────────────────────
 function PaymentDrawer({ total, onCheckout, cart, onChangeQty, onClearCart, bundleDisabled, avail, isLandscape, thumbOf }) {
   const cartCount = cart.filter(ci => ci.qty > 0).length; // 0個の行（カートに残してあるだけ）は数えない
@@ -2016,14 +2024,8 @@ function PaymentDrawer({ total, onCheckout, cart, onChangeQty, onClearCart, bund
       requestAnimationFrame(() => {
         btn.style.animation = "checkoutPop 0.24s ease-out";
       });
-      setTimeout(() => {
-        onCheckout(); clearD(); setOpen(false);
-        setChecking(false);
-      }, 440);
-    } else {
-      onCheckout(); clearD(); setOpen(false);
-      setChecking(false);
     }
+    afterPop(btn ? 440 : 0, () => { onCheckout(); clearD(); setOpen(false); setChecking(false); });
   };
 
   const prevCount = useRef(cartCount);
@@ -2273,7 +2275,7 @@ function PaymentPanel({ total, onCheckout, cartCount }) {
       btn.style.animation = "none";
       requestAnimationFrame(() => { btn.style.animation = "checkoutPop 0.24s ease-out"; });
     }
-    setTimeout(() => { onCheckout(); clear(); setChecking(false); }, btn ? 440 : 0);
+    afterPop(btn ? 440 : 0, () => { onCheckout(); clear(); setChecking(false); });
   };
 
   return (
@@ -8289,12 +8291,13 @@ export default function App() {
   }, []);
   useEffect(() => {
     if (!AUTO_SAVE || !booted) return undefined;
-    const t = setTimeout(() => saveNowRef.current(), 400);
+    // 会計はすぐに保存する。ほかの変更は、続けて変えているあいだに何度も保存しないように、少し待つ
+    const t = setTimeout(() => saveNowRef.current(), savedRef.current && savedRef.current.history !== history ? 0 : 400);
     return () => clearTimeout(t);
   }, [events, history, greetings, circles, activeEventId, booted]);
   useEffect(() => {
     if (!AUTO_SAVE) return undefined;
-    const now = () => saveNowRef.current(true);
+    const now = () => { rushSale(); saveNowRef.current(true); };
     const vis = () => { if (document.visibilityState === "hidden") now(); };
     document.addEventListener("visibilitychange", vis);
     window.addEventListener("pagehide", now);
@@ -8303,7 +8306,7 @@ export default function App() {
   // PC 版: 窓を閉じるときは、保存し終わってから閉じる
   useEffect(() => {
     if (!DESK) return undefined;
-    const un = DESK.event.listen("closing", () => saveNowRef.current().then(() => deskCall("close_now")));
+    const un = DESK.event.listen("closing", () => { rushSale(); return saveNowRef.current().then(() => deskCall("close_now")); });
     return () => { un.then(f => f()); };
   }, []);
   const exportBackup = useCallback(() => {

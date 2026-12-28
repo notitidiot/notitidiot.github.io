@@ -177,13 +177,30 @@ async def _(a, ok):
     ok("保存: 保存できないときは、1 回だけ知らせる", len([d for d in a.dialogs if "保存できません" in d]) == 1, a.dialogs)
     await a.E("() => { window.__full = false; }"); await a.tile("本C"); await a.pay("¥1,000"); h = (await a.st(1500))["history"]; ok("保存: 保存できるようになったら、たまっていた分も残る", len(h) == 3, len(h))
 
+PAY = "() => [...document.querySelectorAll('button')].filter(" + VIS + ").find(b => b.innerText.trim() === '会計完了').click()"
 @test("すぐ離れる", ua=IPAD, w=1194, h=834)
-async def _(a, ok):   # 変わってから保存するまでの 0.4 秒のあいだに、ページを離れる
+async def _(a, ok):   # 会計完了を押したすぐあと（完了の表示のあいだ）・売上に入ったすぐあとに、ページを離れる
     u, n = a.pg.url, []
     for go in ("location.href = '" + u + "guide/'", "location.reload()"):
-        await a.tile("本A"); await a.click("¥1,000"); await a.E("() => { [...document.querySelectorAll('button')].find(b => b.innerText.trim()==='会計完了').click(); const t = setInterval(() => { if (!document.body.innerText.includes('カートが空です')) return; clearInterval(t); " + go + "; }, 4); }")
-        await a.pg.wait_for_timeout(1300); await a.pg.goto(u); await a.pg.wait_for_timeout(900); n.append(len((await a.st())["history"]))
-    ok("保存: 会計のすぐあとにページを離れても、その会計が残る", n == [1, 2], n)
+        for when in ("setTimeout(go, 60)", "const t = setInterval(() => { if (document.body.innerText.includes('カートが空です')) { clearInterval(t); go(); } }, 4)"):
+            await a.tile("本A"); await a.click("¥1,000"); await a.E("() => { (" + PAY + ")(); const go = () => { " + go + "; }; " + when + "; }")
+            await a.pg.wait_for_timeout(1300); await a.pg.goto(u); await a.pg.wait_for_timeout(900); n.append(len((await a.st())["history"]))
+    ok("保存: 会計のすぐあとにページを離れても、その会計が残る", n == [1, 2, 3, 4], n)
+
+HIDE = "() => { Object.defineProperty(document, 'visibilityState', { get:() => 'hidden', configurable:true }); document.dispatchEvent(new Event('visibilitychange', { bubbles:true })); }"
+SHOW = "() => { delete document.visibilityState; document.dispatchEvent(new Event('visibilitychange', { bubbles:true })); }"
+async def _(a, ok, where_):
+    await a.tile("本A")
+    if not await a.has("¥1,000"): await a.at("合計金額", 700)
+    await a.click("¥1,000"); await a.E("async () => { (" + PAY + ")(); await new Promise(r => setTimeout(r, 90)); (" + HIDE + ")(); }")
+    s1 = await a.st(70); await a.E(SHOW); s2 = await a.st(900); i = s2["events"][0]["items"][0]
+    ok(f"会計（{where_}）: 会計完了を押してすぐに画面を消しても、その会計が残る（2 重にもならない）", [len(s1["history"]), len(s2["history"]), i["stock"], await a.total()] == [1, 1, 9, 0], [len(s1["history"]), len(s2["history"]), i["stock"], await a.total()])
+test("すぐ画面を消す iPhone")(lambda a, ok, f=_: f(a, ok, "iPhone")); test("すぐ画面を消す iPad", ua=IPAD, w=1194, h=834)(lambda a, ok, f=_: f(a, ok, "iPad"))
+
+@test("会計はすぐ保存", ua=IPAD, w=1194, h=834)
+async def _(a, ok):   # iPhone・iPad では、ページが片付けられるときに始めた保存は届かない。会計だけは、入ったらすぐに保存する
+    await a.tile("本A"); await a.click("¥1,000"); ms = await a.E("() => new Promise(res => { const o = IDBObjectStore.prototype.put; let t0 = 0; IDBObjectStore.prototype.put = function (...x) { const r = o.apply(this, x); this.transaction.addEventListener('complete', () => res(performance.now() - t0)); return r; }; (" + PAY + ")(); const t = setInterval(() => { if (document.body.innerText.includes('カートが空です')) { clearInterval(t); t0 = performance.now(); } }, 2); })")
+    ok("会計: 売上に入ったら、待たずにすぐ保存する", ms < 150, round(ms))
 
 @test("書き出し", init="window.__rv = []; { const o = URL.revokeObjectURL; URL.revokeObjectURL = u => { window.__rv.push(performance.now()); o.call(URL, u); }; }")
 async def _(a, ok):
