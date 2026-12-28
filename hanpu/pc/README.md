@@ -1,6 +1,8 @@
 # 頒布レジ（PC 版）
 
-家の PC で開く頒布レジ（Windows）。画面は iPhone・iPad と同じもので、`Hanpu.exe` をダブルクリックで開きます。インストールは要りません。
+家の PC で開く頒布レジ（Windows 10・11）。画面は iPhone・iPad と同じもので、`Hanpu.exe` をダブルクリックで開きます。インストールは要りません。
+
+[ダウンロード](https://github.com/notitidiot/notitidiot.github.io/releases/download/hanpu-pc/Hanpu.exe)・[使い方](https://notitidiot.github.io/hanpu/guide/#pc)
 
 ## iPhone・iPad とデータを渡し合う
 
@@ -32,3 +34,7 @@
 - `../tools/link_checks.py <実行ファイル>` … PC 版の本物とブラウザの頒布レジをつないで、読み取りから受け渡しまで通しで確かめる
 - `../tools/share_checks.mjs` … データを合わせる決まりを確かめる
 - GitHub では `.github/workflows/hanpu-pc.yml` が Windows で作って確かめ、下書きの Release に置く
+
+## 新しい版を配る
+
+`tauri.conf.json` と `Cargo.toml`（と `Cargo.lock` の hanpu）の `version` を上げて main に入れる。GitHub が作って確かめ、通ったら公開の Release（`hanpu-pc`）を入れ替える。使い方ページのダウンロードはいつもここを指すので、ページは直さなくてよい

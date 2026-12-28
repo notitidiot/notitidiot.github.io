@@ -17,5 +17,6 @@
 - いちばん上（`/`）にアプリやオフライン用の仕組み（Service Worker）を置かない。下にある全部のアプリにかぶさるため
 - Service Worker とマニフェストの範囲（scope）は自分のフォルダだけにし、自分のファイルだけを扱う
 - ブラウザの中に作る名前（Cache・IndexedDB・localStorage・sessionStorage・Cookie）は、アプリの名前で始める（例: `hanpu-…`）。ほかのアプリと同じ名前を使わない
+- Release のタグも、アプリの名前で始める（例: `hanpu-pc`）
 - 消すのは自分の名前のものだけ。`localStorage.clear()` や、名前を見ずに Cache を全部消すことはしない
 - 足したら `_tools/collision_check.py` で確かめ、上の表に書き足す

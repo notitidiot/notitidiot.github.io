@@ -6,6 +6,8 @@ https://notitidiot.github.io/hanpu/
 
 使い方: https://notitidiot.github.io/hanpu/guide/
 
+家の Windows PC で開く PC 版（`Hanpu.exe`）: [ダウンロード](https://github.com/notitidiot/notitidiot.github.io/releases/download/hanpu-pc/Hanpu.exe)・[使い方](https://notitidiot.github.io/hanpu/guide/#pc)
+
 ## ホーム画面に追加する
 
 1. Safari で上の URL を開く
@@ -37,3 +39,5 @@ https://notitidiot.github.io/hanpu/
 - `tools/ios_checks.py` … iPhone・iPad の Safari（Mac のシミュレータ）と PC 版をつないで確かめる（GitHub の Mac で動かす）
 - `tools/guide_checks.py 390x844` … 使い方ページの項目の切り替え・前へ／次へ・画像・はみ出しなどを確かめる（iPad Pro は 1024x1366・1366x1024、パソコンは 1440x900）
 - `tools/guide_shots.py` … 使い方ページの画像を撮り直す（説明用のデータを入れたアプリの画面）
+- `tools/guide_shots_pc.py <PC 版の実行ファイル>` … 「PC で集計」の画像を撮り直す（PC 版の本物とつないで撮る）
+- `tools/make_licenses.py LICENSES.txt` … PC 版に入っている部品のライセンスを 1 つにまとめる
