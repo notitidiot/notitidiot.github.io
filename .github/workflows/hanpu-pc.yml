@@ -1,5 +1,6 @@
 # 頒布レジの PC 版（Hanpu.exe）を Windows で作り、本物の exe とブラウザの頒布レジをつないで確かめる。
 # できた exe は、下書きの Release に置く（下書きなので、このリポジトリを持っている人にしか見えない）。
+# 確かめに通り、版の番号が上がっていれば、公開の Release（hanpu-pc）も入れ替える。
 name: hanpu-pc
 on:
   push:
@@ -37,6 +38,19 @@ jobs:
           Copy-Item target/release/hanpu.exe Hanpu.exe
       - name: 単体の確認
         run: cargo test --release
+      - name: WebView2 が無いパソコンでは、知らせが出る
+        env:
+          WEBVIEW2_BROWSER_EXECUTABLE_FOLDER: 'C:\no-webview2'
+        run: |
+          $p = Start-Process ./Hanpu.exe -PassThru
+          Start-Sleep 5
+          $p.Refresh()
+          Add-Type -Namespace W -Name U -MemberDefinition '[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr h, System.Text.StringBuilder s, int n);'
+          $c = [System.Text.StringBuilder]::new(64); [void][W.U]::GetClassName($p.MainWindowHandle, $c, 64)
+          "動いている: $(-not $p.HasExited) / 窓の名前: $($p.MainWindowTitle) / 種類: $c"
+          $ok = -not $p.HasExited -and $p.MainWindowTitle -eq '頒布レジ' -and "$c" -eq '#32770'   # #32770: お知らせの小さな窓
+          if (-not $p.HasExited) { $p.Kill() }
+          if (-not $ok) { exit 1 }
       - name: 本物の exe とつないで確かめる
         id: check
         continue-on-error: true
@@ -55,6 +69,20 @@ jobs:
           (cd shots 2>/dev/null && powershell -Command "Compress-Archive -Force * ../shots.zip") || true
           for id in $(gh api "repos/$GITHUB_REPOSITORY/releases" --jq '.[] | select(.draft and .name == "hanpu-pc") | .id'); do gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/$id"; done
           gh release create "hanpu-pc-$GITHUB_RUN_NUMBER" --draft --title hanpu-pc --notes "${GITHUB_SHA::7} から作った PC 版。確かめの結果: ${{ steps.check.outcome }}" --target "$GITHUB_SHA" Hanpu.exe $(ls checks.txt shots.zip 2>/dev/null)
+      # 使い方ページの「ダウンロード」がここを指す。版は tauri.conf.json と Cargo.toml の version
+      - name: 版の番号が新しければ、公開の Release を入れ替える
+        if: steps.check.outcome == 'success' && github.ref == 'refs/heads/main'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PYTHONUTF8: '1'
+        run: |
+          name="頒布レジ PC 版 $(node -p "require('./tauri.conf.json').version")"
+          if [ "$(gh release view hanpu-pc --json name --jq .name 2>/dev/null)" = "$name" ]; then echo "もう公開している: $name"; exit 0; fi
+          npm ci --prefix ../tools --no-audit --no-fund
+          python ../tools/make_licenses.py LICENSES.txt
+          gh release delete hanpu-pc --yes --cleanup-tag 2>/dev/null || true
+          gh release create hanpu-pc --latest=false --target "$GITHUB_SHA" --title "$name" --notes-file RELEASE.md Hanpu.exe LICENSES.txt
       - name: 確かめに通らなければ失敗にする
         if: steps.check.outcome != 'success'
         run: exit 1

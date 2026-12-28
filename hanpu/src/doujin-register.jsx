@@ -7091,15 +7091,13 @@ const readFolded = d => d && d.body && Array.isArray(d.long) ? unfoldImages(d) :
 const LINK_VER = 1;
 const lsGet = k => { try { return localStorage.getItem(k); } catch (e) { return null; } };
 const lsSet = (k, v) => { try { if (v == null) localStorage.removeItem(k); else localStorage.setItem(k, v); } catch (e) { /* 保存できなくても続ける */ } };
-const DEV_KEY = "doujinPOS_dev", PC_KEY = "doujinPOS_pc", PC_SHOW_KEY = "doujinPOS_pcLink";
+const DEV_KEY = "doujinPOS_dev", PC_KEY = "doujinPOS_pc";
 let devId = null;
 const deviceId = () => { if (!devId) { devId = lsGet(DEV_KEY); if (!devId) lsSet(DEV_KEY, devId = newGid()); } return devId; };
 // 今のデータの出し入れ（App が入れる）
 const shareStore = { get:null, set:null, show:null };
 const shareApi = { open:null };
 const canDial = () => !DESK && AUTO_SAVE && typeof RTCPeerConnection !== "undefined";
-// PC 版をまだ公開していないあいだ、iPhone・iPad のメニューには出さない（メニューの見出しを長押しすると出る）
-const pcMenuOn = () => !!DESK || (canDial() && lsGet(PC_SHOW_KEY) === "1");
 
 // この端末の一覧（相手が、渡す物があるかを見比べるため）。s・gone: 取引の目印、v: 中身の版（まだ受け渡していなければ null）
 function shareList(st) {
@@ -7477,7 +7475,7 @@ function PhoneShare() {
     shareApi.open = () => setOpen({});
     if (canDial() && pcCode(location.hash)) {
       const code = location.hash; try { history.replaceState(null, "", location.pathname); } catch (e) { /* 消せなくても続ける */ }
-      lsSet(PC_SHOW_KEY, "1"); setOpen({ from:code });
+      setOpen({ from:code });
     }
     return () => { shareApi.open = null; };
   }, []);
@@ -7608,12 +7606,8 @@ function MenuSwitch({ on }) {
 }
 function AppMenu({ isDark, setIsDark, actionMode, setActionMode, onGuide, onShare, onExport, onImport, onReset }) {
   const [open, setOpen] = useState(false);
-  const [pcOn, setPcOn] = useState(pcMenuOn);
-  useEffect(() => { menuApi.open = () => { setPcOn(pcMenuOn()); setOpen(true); }; return () => { menuApi.open = null; }; }, []);
-  // 見出しの長押しで「PC とつなぐ」を出し入れする（PC 版を公開するまでの仮の出し方）
-  const hold = useRef(0);
-  const holdStart = () => { clearTimeout(hold.current); if (!DESK && canDial()) hold.current = setTimeout(() => { lsSet(PC_SHOW_KEY, pcMenuOn() ? null : "1"); setPcOn(pcMenuOn()); }, 900); };
-  const holdEnd = () => clearTimeout(hold.current);
+  const pcOn = !!DESK || canDial();
+  useEffect(() => { menuApi.open = () => setOpen(true); return () => { menuApi.open = null; }; }, []);
   const [noSleep, setNoSleep] = useState(false);
   useEffect(() => {
     if (!noSleep) return undefined;
@@ -7664,8 +7658,7 @@ function AppMenu({ isDark, setIsDark, actionMode, setActionMode, onGuide, onShar
         transform: open ? "none" : "translateY(-100%)", transition:"transform 0.2s cubic-bezier(0.2,0,0,1)", padding:"calc(16px + env(safe-area-inset-top)) 0 20px" }}
         onClick={e => e.stopPropagation()}>
         <div style={{ display:"flex", alignItems:"center", padding:"0 20px 14px", borderBottom:`1px solid ${C.border}`, marginBottom:8 }}>
-          <span onPointerDown={holdStart} onPointerUp={holdEnd} onPointerCancel={holdEnd} onPointerLeave={holdEnd} onContextMenu={e => e.preventDefault()}
-            style={{ fontSize:fz(16), fontWeight:800, color:C.text, userSelect:"none", WebkitUserSelect:"none", WebkitTouchCallout:"none" }}>メニュー</span>
+          <span style={{ fontSize:fz(16), fontWeight:800, color:C.text }}>メニュー</span>
           <button onClick={close} aria-label="閉じる" style={{ marginLeft:"auto", background:"none", border:"none",
             cursor:"pointer", color:C.muted, padding:4, display:"flex" }}>
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">

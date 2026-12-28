@@ -300,6 +300,11 @@ async def _(a, ok):
     tr = await a.E("() => [...document.querySelectorAll('div')].find(e => e.style.width==='300%').style.transform"); ok("カレンダー: めくる途中で指の操作が取り消されても、ずれたままにならない", re.search(r"\+ 0px|-33\.333%\)$", tr) is not None, tr)
 
 # ── メニュー・画面の大きさ ──
+async def _(a, ok, name):
+    await a.menu(); t = await a.text(); await a.pg.wait_for_timeout(200)
+    await a.at("PC とつなぐ", 900); u = await a.text(); ok(f"{name}: メニューに「PC とつなぐ」が最初から出ていて、押すと QR を読む画面になる", "PC とつなぐ" in t and "PC の頒布レジに出した QR を映す" in u, u[-160:])
+for _n, _k in (("iPhone", {}), ("iPad", dict(ua=IPAD, w=1194, h=834)), ("パソコンのブラウザ", dict(ua=None, touch=False, w=1280, h=820))): test(f"PC とつなぐ {_n}", **_k)(lambda a, ok, f=_, n=_n: f(a, ok, n))
+
 @test("低い画面", ua=None, touch=False, w=1000, h=540)
 async def _(a, ok):
     await a.tile("本A"); ok("PC の低い窓: メニューとイベントの切り替えが出ている", await a.has("頒布レジ") and await a.has("使うイベント"))

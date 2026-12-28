@@ -5,9 +5,9 @@ from playwright.async_api import async_playwright
 from check_common import Server, CHROME, SITE, PREFIX
 
 W, H = map(int, (sys.argv[1] if len(sys.argv) > 1 else "390x844").split("x"))
-IDS = ["about", "start", "prepare", "checkout", "sales", "greet", "data", "help"]
-NAV = ["はじめに", "使い始める", "準備", "会計", "売上", "挨拶回り", "データ", "困ったとき"]
-TITLES = ["はじめに", "使い始める", "イベントの前に", "当日の会計", "売上を見る", "挨拶回り", "データを守る", "困ったとき"]
+IDS = ["about", "start", "prepare", "checkout", "sales", "greet", "pc", "data", "help"]
+NAV = ["はじめに", "使い始める", "準備", "会計", "売上", "挨拶回り", "PC で集計", "データ", "困ったとき"]
+TITLES = ["はじめに", "使い始める", "イベントの前に", "当日の会計", "売上を見る", "挨拶回り", "家の PC で集計", "データを守る", "困ったとき"]
 LIGHT, DARK = "rgb(240, 237, 230)", "rgb(20, 20, 20)"
 WIDE = W >= 1000   # 広い画面は左の一覧、狭い画面は上の切り替え
 
@@ -39,7 +39,7 @@ async def run():
             async def state(): return await E(STATE, NAVSEL)
             ok("page opens: title", await E("() => document.title") == "頒布レジの使い方", await E("() => document.title"))
             panels = await E("() => [...document.querySelectorAll('.panel')].map(p => [p.id, p.querySelector('h2').textContent.trim()])")
-            ok("all 8 sections are there, in order", panels == [list(x) for x in zip(IDS, TITLES)], panels)
+            ok("all 9 sections are there, in order", panels == [list(x) for x in zip(IDS, TITLES)], panels)
             for sel, name in ((".chips a", "top switcher"), (".side a[href^='#']", "side list")):
                 t = await E("s => [...document.querySelectorAll(s)].map(a => a.textContent.replace(/^\\s*\\d+/, '').trim())", sel)
                 ok(f"{name} lists every section", t == NAV, t)
@@ -87,11 +87,14 @@ async def run():
 
             dead = await E("ids => [...document.querySelectorAll('a[href^=\"#\"]')].map(a => a.getAttribute('href').slice(1)).filter(h => !ids.includes(h))", IDS)
             ok("every link inside the page goes to a section", not dead, dead)
-            app = await E("() => [...document.querySelectorAll('a.open, a.side-open, a.url')].map(a => a.href)")
+            app = await E("() => [...document.querySelectorAll('a.open, a.side-open, #start a.url')].map(a => a.href)")
             ok("'アプリを開く' and the address point to the app", len(app) == 3 and all(h == s.url for h in app), app)
-            ext = await E("() => [...document.querySelectorAll('a[href^=\"http\"]')].map(a => [a.href, a.target, a.rel])")
+            ext = await E("() => [...document.querySelectorAll('a[href^=\"http\"]:not(.dl)')].map(a => [a.href, a.target, a.rel])")
             ok("the contact link points to this repository's Issues", any(h == "https://github.com/" + SITE["repo"] + "/issues" for h, _, _ in ext), ext)
             ok("outside links open in a new tab safely", ext and all(t == "_blank" and "noopener" in r for _, t, r in ext), ext)
+            dl = await E("() => [...document.querySelectorAll('a.dl')].map(a => [a.href, a.target])"); rel = f"https://github.com/{SITE['repo']}/releases/download/hanpu-pc/"
+            ok("the PC version's download button points to this repository's release, and its licenses are linked", dl == [[rel + "Hanpu.exe", ""]] and any(h == rel + "LICENSES.txt" for h, _, _ in ext), dl)
+            ok("no unfilled {{...}} is left in the page", "{{" not in await E("() => document.documentElement.outerHTML"))
             icons = await E("""() => Promise.all([...document.querySelectorAll('link[rel=apple-touch-icon], link[rel=icon]')].map(l =>
                 new Promise(res => { const i = new Image(); i.onload = () => res([l.rel, l.getAttribute('href'), i.naturalWidth]); i.onerror = () => res([l.rel, l.getAttribute('href'), 0]); i.src = l.href; })))""")
             ok("page icon for the share sheet / home screen / tabs is the app icon", ["apple-touch-icon", "../icon-180.png", 180] in icons and all(w > 0 for _, _, w in icons), icons)

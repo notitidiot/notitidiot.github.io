@@ -235,7 +235,30 @@ fn close_now(app: AppHandle) {
     }
 }
 
+/// 画面を映す部品（WebView2）が無いパソコンでは、黙って終わらずに知らせる。Windows 10・11 にはふつう入っている
+#[cfg(windows)]
+fn webview_missing() -> bool {
+    #[link(name = "user32")]
+    extern "system" {
+        fn MessageBoxW(owner: isize, text: *const u16, title: *const u16, kind: u32) -> i32;
+    }
+    if tauri::webview_version().is_ok() {
+        return false;
+    }
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let (text, title) = (wide("この PC には、画面を出すための部品「WebView2」（Microsoft）が入っていません。\n入れてから、もう一度開いてください。\n\nOK を押すと、Microsoft のダウンロードページを開きます。"), wide("頒布レジ"));
+    // 0x41: OK とキャンセル・お知らせの印。1 は OK
+    if unsafe { MessageBoxW(0, text.as_ptr(), title.as_ptr(), 0x41) } == 1 {
+        let _ = tauri_plugin_opener::open_url("https://developer.microsoft.com/microsoft-edge/webview2/#download-section", None::<&str>);
+    }
+    true
+}
+
 fn main() {
+    #[cfg(windows)]
+    if webview_missing() {
+        return;
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
             // もう開いていれば、その窓を前に出す（同じデータを 2 つの窓で書き合わないように）

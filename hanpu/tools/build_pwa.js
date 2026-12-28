@@ -4,7 +4,7 @@
 //   アイコン: make_icons.py の出力
 // 出力: index.html（React とアプリを中に入れた1枚）/ manifest.webmanifest / sw.js（オフラインで開けるように）/ アイコン
 //       / scan.js（PC とつなぐときに QR を読む部品。使うときに初めて読み込む）
-//       / guide/（使い方ページ。index.html と画像をそのまま写す。ページの {{SITE_URL}}・{{REPO_URL}} は tools/site.json の値に置き換える）
+//       / guide/（使い方ページ。index.html と画像をそのまま写す。ページの {{SITE_URL}}・{{REPO_URL}}・{{PC_URL}}・{{PC_LICENSES}} は tools/site.json の値に置き換える）
 const fs = require('fs'), path = require('path'), crypto = require('crypto');
 const [inFile, outDir, H, iconDir, guideSrc] = process.argv.slice(2).map(p => path.resolve(p));
 const esbuild = require(H + '/node_modules/esbuild');
@@ -85,7 +85,9 @@ if (guideSrc) {
   // 公開先の URL とリポジトリ（tools/site.json）。名前を変えたときはこのファイルだけ直せばよい
   const site = JSON.parse(fs.readFileSync(path.join(__dirname, 'site.json'), 'utf8'));
   const page = path.join(g, 'index.html');
-  fs.writeFileSync(page, fs.readFileSync(page, 'utf8').replaceAll('{{SITE_URL}}', site.url).replaceAll('{{REPO_URL}}', 'https://github.com/' + site.repo));
+  const pc = `https://github.com/${site.repo}/releases/download/hanpu-pc/`;   // PC 版の置き場所。いつも新しい版がある（.github/workflows/hanpu-pc.yml が置く）
+  fs.writeFileSync(page, fs.readFileSync(page, 'utf8').replaceAll('{{SITE_URL}}', site.url).replaceAll('{{REPO_URL}}', 'https://github.com/' + site.repo)
+    .replaceAll('{{PC_URL}}', pc + 'Hanpu.exe').replaceAll('{{PC_LICENSES}}', pc + 'LICENSES.txt'));
   const walk = d => fs.readdirSync(d, { withFileTypes: true }).flatMap(e => e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)]);
   for (const f of walk(g).map(f => path.relative(outDir, f).split(path.sep).join('/')).sort())
     (f === 'guide/index.html' ? PAGES : GUIDE_FILES).push(f);

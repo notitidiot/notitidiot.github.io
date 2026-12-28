@@ -190,9 +190,7 @@ async def run(pw, srv, pc, demo, ok, errs, home):
         await ph.wait_for_function("() => { const b=[...document.querySelectorAll('[role=dialog] button')].find(b => /^(渡す|受け取る)$/.test(b.innerText.trim())); return !!b || !!document.querySelector('[role=alertdialog]'); }", timeout=20000); await ph.wait_for_timeout(300)
 
     await menu()
-    ok("iPhone: まだ公開していないので、メニューに「PC とつなぐ」は出ない", "PC とつなぐ" not in await text(ph))
-    xy = await where(ph, "メニュー"); await ph.mouse.move(*xy); await ph.mouse.down(); await ph.wait_for_timeout(1100); await ph.mouse.up(); await ph.wait_for_timeout(300)
-    ok("iPhone: 見出しの長押しで「PC とつなぐ」が出る", "PC とつなぐ" in await text(ph)); await pshot("phone-1-menu")
+    ok("iPhone: メニューに「PC とつなぐ」がある", "PC とつなぐ" in await text(ph)); await pshot("phone-1-menu")
     await click_text(ph, "PC とつなぐ", exact=False); await ph.wait_for_timeout(500); await pshot("phone-2-scan")
     t0 = time.time(); await pwait("PC へ渡す", 25000)
     ok("iPhone: カメラに映った PC の画面の QR を読んで、つながる", True); print("   読み取りからつながるまで", round(time.time() - t0, 1), "秒")
